@@ -145,6 +145,191 @@ export type VaultCompleteness = {
   completeness_percent: number | null;
 };
 
+export type TenderStatus = "open" | "closed" | "cancelled" | "awarded";
+export type TenderDocumentType =
+  | "notice"
+  | "eligibility"
+  | "technical"
+  | "financial"
+  | "corrigendum"
+  | "other";
+export type RequirementKind =
+  | "eligibility"
+  | "technical"
+  | "financial"
+  | "bid_security"
+  | "delivery"
+  | "warranty"
+  | "preference"
+  | "other";
+
+export type Tender = {
+  id: string;
+  company_id: string;
+  external_id: string;
+  title: string;
+  buyer: string | null;
+  category: string | null;
+  description: string | null;
+  status: TenderStatus;
+  source_url: string | null;
+  published_at: string | null;
+  closing_at: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
+export type TenderDocument = {
+  id: string;
+  tender_id: string;
+  filename: string;
+  document_type: TenderDocumentType;
+  content_type: string;
+  size_bytes: number;
+  sha256: string;
+  version_number: number;
+  extraction_status: string;
+  extraction_method: string;
+  character_count: number;
+  created_at: string;
+};
+
+export type TenderRequirement = {
+  id: string;
+  tender_id: string;
+  kind: RequirementKind;
+  description: string;
+  source_document_id: string | null;
+  source_evidence: Record<string, unknown>;
+  is_mandatory: boolean;
+  evaluation_rule: EvaluationRule | null;
+};
+
+export type EvaluationRuleType =
+  | "manual_review"
+  | "company_fact"
+  | "document_category"
+  | "product_specification";
+export type ComparisonOperator =
+  | "eq"
+  | "gt"
+  | "gte"
+  | "lt"
+  | "lte"
+  | "contains"
+  | "exists";
+
+export type EvaluationRule = {
+  type: EvaluationRuleType;
+  fact_key?: string | null;
+  value_path?: string | null;
+  operator?: ComparisonOperator | null;
+  expected_value?: string | number | boolean | null;
+  document_category?: DocumentCategory | null;
+};
+
+export type Product = {
+  id: string;
+  company_id: string;
+  name: string;
+  sku: string | null;
+  specifications: Record<string, unknown>;
+  review_status: "UNVERIFIED" | "HUMAN_VERIFIED" | "DISPUTED";
+  reviewed_by: string | null;
+  reviewed_at: string | null;
+  review_note: string | null;
+  linked_document_count: number;
+  created_at: string;
+  updated_at: string;
+};
+
+export type ProductSourceDocument = {
+  link_id: string;
+  document_id: string;
+  category: DocumentCategory;
+  filename: string;
+  status: string;
+  expires_on: string | null;
+  sha256: string;
+};
+
+export type ProductWithDocuments = Product & {
+  source_documents: ProductSourceDocument[];
+};
+
+export type EligibilityCheck = {
+  id: string;
+  company_id: string;
+  tender_id: string;
+  status: "NOT_READY" | "REVIEW_REQUIRED" | "READY_FOR_HUMAN_REVIEW";
+  results: {
+    generated_at: string;
+    rule_engine: string;
+    mandatory_requirement_count: number;
+    requirement_count: number;
+    requirements: {
+      requirement_id: string;
+      kind: RequirementKind;
+      description: string;
+      is_mandatory: boolean;
+      rule_type: EvaluationRuleType;
+      outcome: "MET" | "NOT_MET" | "UNKNOWN";
+      explanation: string;
+      evidence: Record<string, unknown>[];
+      product_comparisons: {
+        product_id: string;
+        product_name: string;
+        sku: string | null;
+        outcome: "MET" | "NOT_MET" | "UNKNOWN";
+        source_document_ids: string[];
+      }[];
+      tender_source_document_id: string | null;
+      tender_source_evidence: Record<string, unknown>;
+    }[];
+    status_explanation: string;
+  };
+  created_by: string;
+  created_at: string;
+};
+
+export type Corrigendum = {
+  id: string;
+  tender_id: string;
+  external_id: string;
+  title: string;
+  summary: string;
+  published_at: string | null;
+  revised_closing_at: string | null;
+  source_url: string | null;
+  source_document_id: string | null;
+  content_hash: string | null;
+  created_at: string;
+};
+
+export type TenderAnalysisCandidate = {
+  kind: RequirementKind;
+  description: string;
+  source_document_id: string;
+  source_filename: string;
+  source_locator: string | null;
+  page_number: number | null;
+  evidence_quote: string;
+};
+
+export type TenderAnalysis = {
+  tender: Tender;
+  document_count: number;
+  extracted_document_count: number;
+  documents_requiring_ocr: string[];
+  requirement_count: number;
+  corrigendum_count: number;
+  candidate_requirements: TenderAnalysisCandidate[];
+  source_gaps: string[];
+  analysis_method: string;
+  review_required: boolean;
+  limitations: string[];
+};
+
 export function setAccessToken(token: string | null) {
   accessToken = token;
 }

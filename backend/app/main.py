@@ -9,7 +9,7 @@ from fastapi.responses import JSONResponse
 from slowapi.errors import RateLimitExceeded
 from sqlalchemy import text
 
-from app.api.routes import auth, companies, vault
+from app.api.routes import auth, companies, eligibility, products, tenders, vault
 from app.core.config import get_settings
 from app.core.logging import configure_logging
 from app.db.session import engine
@@ -140,3 +140,6 @@ def readiness() -> dict[str, str]:
 app.include_router(auth.router, prefix="/api/v1")
 app.include_router(companies.router, prefix="/api/v1")
 app.include_router(vault.router, prefix="/api/v1")
+app.include_router(tenders.router, prefix="/api/v1")
+app.include_router(products.router, prefix="/api/v1")
+app.include_router(eligibility.router, prefix="/api/v1")

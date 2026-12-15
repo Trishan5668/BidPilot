@@ -57,7 +57,7 @@ def test_company_dashboard_update_archive_and_access_control(client):
     assert summary.status_code == 200
     assert summary.json()["company_count"] == 1
     assert summary.json()["document_count"] == 0
-    assert summary.json()["active_tender_count"] is None
+    assert summary.json()["active_tender_count"] == 0
 
     updated = client.patch(
         f"/api/v1/companies/{company['id']}",

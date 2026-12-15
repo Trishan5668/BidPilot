@@ -1,6 +1,6 @@
 "use client";
 
-import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
+import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   apiRequest,
   apiDownload,
@@ -11,23 +11,38 @@ import {
   DocumentExtraction,
   documentCategories,
   DashboardSummary,
+  Corrigendum,
   FactRevision,
   refreshAccessToken,
   setAccessToken,
+  Tender,
+  TenderAnalysis,
+  TenderDocument,
+  TenderDocumentType,
+  TenderRequirement,
   User,
   VaultCompleteness,
   VaultFact,
 } from "@/lib/api";
+import EligibilityWorkspace from "@/components/EligibilityWorkspace";
+import ProductsWorkspace from "@/components/ProductsWorkspace";
 
-type View = "dashboard" | "clients" | "vault" | "planned";
+type View =
+  | "dashboard"
+  | "clients"
+  | "vault"
+  | "tenders"
+  | "eligibility"
+  | "products"
+  | "planned";
 
 const navigation: { label: string; view: View; icon: string }[] = [
   { label: "Dashboard", view: "dashboard", icon: "◫" },
   { label: "Clients", view: "clients", icon: "▦" },
   { label: "Company Vault", view: "vault", icon: "▤" },
-  { label: "Tender Discovery", view: "planned", icon: "⌕" },
-  { label: "Eligibility Reports", view: "planned", icon: "✓" },
-  { label: "Product Catalogue", view: "planned", icon: "◇" },
+  { label: "Tender Intelligence", view: "tenders", icon: "⌕" },
+  { label: "Eligibility Reports", view: "eligibility", icon: "✓" },
+  { label: "Product Catalogue", view: "products", icon: "◇" },
   { label: "Document Centre", view: "planned", icon: "▧" },
   { label: "Automation Centre", view: "planned", icon: "⟳" },
   { label: "Approval Centre", view: "planned", icon: "◎" },
@@ -172,9 +187,9 @@ export default function Home() {
           })}
         </nav>
         <div className="mt-auto rounded-xl bg-[#f5f8f5] p-4">
-          <p className="text-xs font-semibold text-ink">Milestone 2</p>
+          <p className="text-xs font-semibold text-ink">Milestone 4</p>
           <p className="mt-1 text-[11px] leading-5 text-[#78857e]">
-            Company documents and evidence are managed here for human review.
+            Product evidence and deterministic eligibility checks are tracked here for review.
           </p>
         </div>
       </aside>
@@ -189,7 +204,13 @@ export default function Home() {
                   ? "Clients"
                   : view === "vault"
                     ? "Company Vault"
-                    : "Workspace"}
+                    : view === "tenders"
+                      ? "Tender Intelligence"
+                      : view === "eligibility"
+                        ? "Eligibility Reports"
+                        : view === "products"
+                          ? "Product Catalogue"
+                          : "Workspace"}
             </p>
             <p className="mt-0.5 text-[11px] text-[#87938c]">
               Bid preparation, grounded in verified information
@@ -223,6 +244,9 @@ export default function Home() {
             />
           )}
           {view === "vault" && <CompanyVault companies={companies} />}
+          {view === "tenders" && <TenderWorkspace companies={companies} />}
+          {view === "eligibility" && <EligibilityWorkspace companies={companies} />}
+          {view === "products" && <ProductsWorkspace companies={companies} />}
           {view === "planned" && <PlannedView />}
         </div>
       </section>
@@ -444,12 +468,20 @@ function Dashboard({
             Here&apos;s the current state of your client workspace.
           </p>
         </div>
-        <button
-          onClick={() => onNavigate("clients")}
-          className="w-fit rounded-lg bg-forest px-4 py-2.5 text-xs font-semibold text-white hover:bg-[#194b3a]"
-        >
-          + Add client company
-        </button>
+        <div className="flex flex-wrap gap-2">
+          <button
+            onClick={() => onNavigate("tenders")}
+            className="w-fit rounded-lg border border-[#dfe8e1] bg-white px-4 py-2.5 text-xs font-semibold text-forest hover:bg-[#f5f8f5]"
+          >
+            Open tender intelligence
+          </button>
+          <button
+            onClick={() => onNavigate("clients")}
+            className="w-fit rounded-lg bg-forest px-4 py-2.5 text-xs font-semibold text-white hover:bg-[#194b3a]"
+          >
+            + Add client company
+          </button>
+        </div>
       </div>
 
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
@@ -537,7 +569,7 @@ function Dashboard({
             <StatusRow label="Client company records" status="Ready" ready />
             <StatusRow label="Persistent data model" status="Ready" ready />
             <StatusRow label="Company document vault" status="Available" ready />
-            <StatusRow label="Tender intelligence" status="Planned" />
+            <StatusRow label="Tender intelligence" status="Available" ready />
             <StatusRow label="Guided participation" status="Planned" />
           </div>
           <p className="mt-5 border-t border-[#eef1ef] pt-4 text-[11px] leading-5 text-[#87938c]">
@@ -1572,6 +1604,787 @@ function CompanyVault({ companies }: { companies: Company[] }) {
           <p className="mt-4 text-xs text-[#9aa49e]">No facts recorded for this company yet.</p>
         )}
       </section>
+    </div>
+  );
+}
+
+const tenderDocumentTypes: TenderDocumentType[] = [
+  "notice",
+  "eligibility",
+  "technical",
+  "financial",
+  "corrigendum",
+  "other",
+];
+
+function TenderWorkspace({ companies }: { companies: Company[] }) {
+  const [companyId, setCompanyId] = useState(companies[0]?.id ?? "");
+  const [tenders, setTenders] = useState<Tender[]>([]);
+  const [selectedTenderId, setSelectedTenderId] = useState("");
+  const [documents, setDocuments] = useState<TenderDocument[]>([]);
+  const [requirements, setRequirements] = useState<TenderRequirement[]>([]);
+  const [corrigenda, setCorrigenda] = useState<Corrigendum[]>([]);
+  const [analysis, setAnalysis] = useState<TenderAnalysis | null>(null);
+  const [expandedDocumentId, setExpandedDocumentId] = useState("");
+  const [extractedText, setExtractedText] = useState("");
+  const [tenderReference, setTenderReference] = useState("");
+  const [title, setTitle] = useState("");
+  const [buyer, setBuyer] = useState("");
+  const [sourceUrl, setSourceUrl] = useState("");
+  const [closingAt, setClosingAt] = useState("");
+  const [documentType, setDocumentType] = useState<TenderDocumentType>("notice");
+  const [file, setFile] = useState<File | null>(null);
+  const [corrigendumReference, setCorrigendumReference] = useState("");
+  const [corrigendumTitle, setCorrigendumTitle] = useState("");
+  const [corrigendumSummary, setCorrigendumSummary] = useState("");
+  const [corrigendumClosingAt, setCorrigendumClosingAt] = useState("");
+  const [corrigendumDocumentId, setCorrigendumDocumentId] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const activeSelection = useRef({ companyId, tenderId: selectedTenderId });
+  activeSelection.current = { companyId, tenderId: selectedTenderId };
+
+  useEffect(() => {
+    if (!companies.some((company) => company.id === companyId)) {
+      setCompanyId(companies[0]?.id ?? "");
+    }
+  }, [companies, companyId]);
+
+  const loadTenders = useCallback(async () => {
+    if (!companyId) {
+      setTenders([]);
+      setSelectedTenderId("");
+      return;
+    }
+    setLoading(true);
+    setError("");
+    try {
+      const nextTenders = await apiRequest<Tender[]>(`/companies/${companyId}/tenders`);
+      if (activeSelection.current.companyId !== companyId) return;
+      setTenders(nextTenders);
+      setSelectedTenderId((current) =>
+        nextTenders.some((tender) => tender.id === current)
+          ? current
+          : (nextTenders[0]?.id ?? ""),
+      );
+    } catch (cause) {
+      if (activeSelection.current.companyId === companyId) {
+        setError(messageFrom(cause));
+      }
+    } finally {
+      if (activeSelection.current.companyId === companyId) setLoading(false);
+    }
+  }, [companyId]);
+
+  useEffect(() => {
+    setSelectedTenderId("");
+    setDocuments([]);
+    setRequirements([]);
+    setCorrigenda([]);
+    setAnalysis(null);
+    void loadTenders();
+  }, [companyId, loadTenders]);
+
+  const loadTenderDetails = useCallback(
+    async (tenderId: string) => {
+      if (!companyId || !tenderId) {
+        if (
+          activeSelection.current.companyId === companyId &&
+          activeSelection.current.tenderId === tenderId
+        ) {
+          setDocuments([]);
+          setRequirements([]);
+          setCorrigenda([]);
+          setAnalysis(null);
+        }
+        return;
+      }
+      setError("");
+      try {
+        const [nextDocuments, nextRequirements, nextCorrigenda, nextAnalysis] =
+          await Promise.all([
+            apiRequest<TenderDocument[]>(
+              `/companies/${companyId}/tenders/${tenderId}/documents`,
+            ),
+            apiRequest<TenderRequirement[]>(
+              `/companies/${companyId}/tenders/${tenderId}/requirements`,
+            ),
+            apiRequest<Corrigendum[]>(
+              `/companies/${companyId}/tenders/${tenderId}/corrigenda`,
+            ),
+            apiRequest<TenderAnalysis>(
+              `/companies/${companyId}/tenders/${tenderId}/analysis`,
+            ),
+          ]);
+        if (
+          activeSelection.current.companyId !== companyId ||
+          activeSelection.current.tenderId !== tenderId
+        ) return;
+        setDocuments(nextDocuments);
+        setRequirements(nextRequirements);
+        setCorrigenda(nextCorrigenda);
+        setAnalysis(nextAnalysis);
+      } catch (cause) {
+        if (
+          activeSelection.current.companyId === companyId &&
+          activeSelection.current.tenderId === tenderId
+        ) {
+          setError(messageFrom(cause));
+        }
+      }
+    },
+    [companyId],
+  );
+
+  useEffect(() => {
+    void loadTenderDetails(selectedTenderId);
+  }, [loadTenderDetails, selectedTenderId]);
+
+  const selectedTender = tenders.find((tender) => tender.id === selectedTenderId);
+
+  async function createTender(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!companyId) return;
+    setBusy(true);
+    setError("");
+    try {
+      const created = await apiRequest<Tender>(`/companies/${companyId}/tenders`, {
+        method: "POST",
+        body: JSON.stringify({
+          external_id: tenderReference,
+          title,
+          buyer: buyer || null,
+          source_url: sourceUrl || null,
+          closing_at: closingAt ? new Date(closingAt).toISOString() : null,
+        }),
+      });
+      setTenderReference("");
+      setTitle("");
+      setBuyer("");
+      setSourceUrl("");
+      setClosingAt("");
+      setSelectedTenderId(created.id);
+      await loadTenders();
+    } catch (cause) {
+      setError(messageFrom(cause));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function uploadDocument(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!companyId || !selectedTender || !file) return;
+    setBusy(true);
+    setError("");
+    try {
+      const body = new FormData();
+      body.append("file", file);
+      body.append("document_type", documentType);
+      await apiRequest<TenderDocument>(
+        `/companies/${companyId}/tenders/${selectedTender.id}/documents`,
+        { method: "POST", body },
+      );
+      setFile(null);
+      if (fileInputRef.current) fileInputRef.current.value = "";
+      await loadTenderDetails(selectedTender.id);
+    } catch (cause) {
+      setError(messageFrom(cause));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function addCorrigendum(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!companyId || !selectedTender) return;
+    setBusy(true);
+    setError("");
+    try {
+      await apiRequest<Corrigendum>(
+        `/companies/${companyId}/tenders/${selectedTender.id}/corrigenda`,
+        {
+          method: "POST",
+          body: JSON.stringify({
+            external_id: corrigendumReference,
+            title: corrigendumTitle,
+            summary: corrigendumSummary,
+            revised_closing_at: corrigendumClosingAt
+              ? new Date(corrigendumClosingAt).toISOString()
+              : null,
+            source_document_id: corrigendumDocumentId || null,
+          }),
+        },
+      );
+      setCorrigendumReference("");
+      setCorrigendumTitle("");
+      setCorrigendumSummary("");
+      setCorrigendumClosingAt("");
+      setCorrigendumDocumentId("");
+      await loadTenderDetails(selectedTender.id);
+      await loadTenders();
+    } catch (cause) {
+      setError(messageFrom(cause));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function addCandidate(candidate: TenderAnalysis["candidate_requirements"][number]) {
+    if (!companyId || !selectedTender) return;
+    setBusy(true);
+    setError("");
+    try {
+      await apiRequest<TenderRequirement>(
+        `/companies/${companyId}/tenders/${selectedTender.id}/requirements`,
+        {
+          method: "POST",
+          body: JSON.stringify({
+            kind: candidate.kind,
+            description: candidate.description,
+            source_document_id: candidate.source_document_id,
+            source_evidence: {
+              quote: candidate.evidence_quote,
+              locator: candidate.source_locator,
+              page_number: candidate.page_number,
+              method: analysis?.analysis_method,
+            },
+          }),
+        },
+      );
+      await loadTenderDetails(selectedTender.id);
+    } catch (cause) {
+      setError(messageFrom(cause));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function removeRequirement(requirementId: string) {
+    if (!companyId || !selectedTender) return;
+    setBusy(true);
+    setError("");
+    try {
+      await apiRequest(
+        `/companies/${companyId}/tenders/${selectedTender.id}/requirements/${requirementId}`,
+        { method: "DELETE" },
+      );
+      await loadTenderDetails(selectedTender.id);
+    } catch (cause) {
+      setError(messageFrom(cause));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function toggleExtraction(document: TenderDocument) {
+    if (!companyId || !selectedTender) return;
+    if (expandedDocumentId === document.id) {
+      setExpandedDocumentId("");
+      setExtractedText("");
+      return;
+    }
+    setError("");
+    try {
+      const result = await apiRequest<{ extracted_text: string }>(
+        `/companies/${companyId}/tenders/${selectedTender.id}/documents/${document.id}/extraction`,
+      );
+      setExpandedDocumentId(document.id);
+      setExtractedText(result.extracted_text);
+    } catch (cause) {
+      setError(messageFrom(cause));
+    }
+  }
+
+  async function downloadDocument(document: TenderDocument) {
+    if (!companyId || !selectedTender) return;
+    setError("");
+    try {
+      const blob = await apiDownload(
+        `/companies/${companyId}/tenders/${selectedTender.id}/documents/${document.id}/download`,
+      );
+      const url = URL.createObjectURL(blob);
+      const anchor = window.document.createElement("a");
+      anchor.href = url;
+      anchor.download = document.filename;
+      anchor.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (cause) {
+      setError(messageFrom(cause));
+    }
+  }
+
+  const inputClass =
+    "w-full rounded-lg border border-[#dfe6e1] bg-white px-3 py-2.5 text-xs text-ink outline-none focus:border-forest";
+
+  return (
+    <div>
+      <div className="mb-6 flex flex-col justify-between gap-4 md:flex-row md:items-end">
+        <div>
+          <p className="text-xs font-semibold uppercase tracking-[0.15em] text-forest">
+            Tender intelligence
+          </p>
+          <h1 className="mt-2 text-3xl font-semibold tracking-tight text-ink">
+            Track source documents and changes.
+          </h1>
+          <p className="mt-2 max-w-3xl text-sm leading-6 text-[#78857e]">
+            Add tender details from an official source, review locally extracted text, and log each
+            corrigendum. This workspace does not connect to or verify GeM.
+          </p>
+        </div>
+        <select
+          className={`${inputClass} md:w-64`}
+          value={companyId}
+          onChange={(event) => {
+            setCompanyId(event.target.value);
+            setTenders([]);
+            setSelectedTenderId("");
+            setDocuments([]);
+            setRequirements([]);
+            setCorrigenda([]);
+            setAnalysis(null);
+            setExpandedDocumentId("");
+            setExtractedText("");
+          }}
+          aria-label="Select company"
+        >
+          <option value="">Select a company</option>
+          {companies.map((company) => (
+            <option key={company.id} value={company.id}>
+              {company.name}
+            </option>
+          ))}
+        </select>
+      </div>
+
+      {error && <Notice message={error} />}
+      {loading && (
+        <p className="mb-4 text-xs text-[#78857e]" role="status">
+          Loading tenders…
+        </p>
+      )}
+      {!companyId ? (
+        <section className="rounded-xl border border-dashed border-[#dfe6e1] bg-white px-6 py-10 text-center">
+          <h2 className="text-sm font-semibold text-ink">Create a company workspace first</h2>
+          <p className="mt-2 text-xs text-[#78857e]">
+            Tender records are isolated to the selected company.
+          </p>
+        </section>
+      ) : (
+        <div className="grid gap-5 xl:grid-cols-[320px_minmax(0,1fr)]">
+          <div className="space-y-5">
+            <section className="rounded-xl border border-[#e8ede9] bg-white p-5 shadow-soft">
+              <h2 className="text-sm font-semibold text-ink">Add tender manually</h2>
+              <p className="mt-1 text-[11px] leading-5 text-[#87938c]">
+                Enter the official reference and metadata; no portal data is fetched automatically.
+              </p>
+              <form className="mt-4 space-y-3" onSubmit={(event) => void createTender(event)}>
+                <input
+                  className={inputClass}
+                  value={tenderReference}
+                  onChange={(event) => setTenderReference(event.target.value)}
+                  placeholder="Tender reference"
+                  required
+                  maxLength={120}
+                />
+                <input
+                  className={inputClass}
+                  value={title}
+                  onChange={(event) => setTitle(event.target.value)}
+                  placeholder="Tender title"
+                  required
+                  maxLength={500}
+                />
+                <input
+                  className={inputClass}
+                  value={buyer}
+                  onChange={(event) => setBuyer(event.target.value)}
+                  placeholder="Buyer / organization"
+                  maxLength={250}
+                />
+                <input
+                  className={inputClass}
+                  value={sourceUrl}
+                  onChange={(event) => setSourceUrl(event.target.value)}
+                  placeholder="Official source URL (https://...)"
+                  type="url"
+                  maxLength={2048}
+                />
+                <label className="block text-[10px] font-medium text-[#748178]">
+                  Closing date and time
+                  <input
+                    className={`${inputClass} mt-1`}
+                    type="datetime-local"
+                    value={closingAt}
+                    onChange={(event) => setClosingAt(event.target.value)}
+                  />
+                </label>
+                <button
+                  className="w-full rounded-lg bg-forest px-4 py-2.5 text-xs font-semibold text-white disabled:opacity-50"
+                  type="submit"
+                  disabled={busy}
+                >
+                  {busy ? "Saving…" : "Add tender"}
+                </button>
+              </form>
+            </section>
+            <section className="rounded-xl border border-[#e8ede9] bg-white p-5 shadow-soft">
+              <div className="flex items-center justify-between">
+                <h2 className="text-sm font-semibold text-ink">Tender register</h2>
+                <span className="text-[10px] text-[#87938c]">{tenders.length} total</span>
+              </div>
+              {tenders.length ? (
+                <div className="mt-3 space-y-2">
+                  {tenders.map((tender) => (
+                    <button
+                      key={tender.id}
+                      className={`w-full rounded-lg border p-3 text-left ${
+                        selectedTenderId === tender.id
+                          ? "border-[#9cc2aa] bg-[#f1f7f2]"
+                          : "border-[#edf1ee] hover:bg-[#f8faf8]"
+                      }`}
+                      onClick={() => setSelectedTenderId(tender.id)}
+                    >
+                      <p className="line-clamp-2 text-xs font-semibold text-ink">{tender.title}</p>
+                      <p className="mt-1 truncate text-[10px] text-[#78857e]">
+                        {tender.external_id}
+                      </p>
+                      <p className="mt-2 text-[10px] capitalize text-forest">{tender.status}</p>
+                    </button>
+                  ))}
+                </div>
+              ) : (
+                <p className="mt-4 text-xs text-[#87938c]">No tenders recorded for this company.</p>
+              )}
+            </section>
+          </div>
+
+          {selectedTender ? (
+            <div className="space-y-5">
+              <section className="rounded-xl border border-[#e8ede9] bg-white p-5 shadow-soft md:p-6">
+                <div className="flex flex-col justify-between gap-4 md:flex-row">
+                  <div className="min-w-0">
+                    <p className="text-[10px] font-semibold uppercase tracking-wide text-forest">
+                      {selectedTender.external_id}
+                    </p>
+                    <h2 className="mt-1 text-xl font-semibold text-ink">{selectedTender.title}</h2>
+                    <p className="mt-1 text-xs text-[#78857e]">
+                      {selectedTender.buyer || "Buyer not recorded"}
+                    </p>
+                    {selectedTender.source_url && (
+                      <a
+                        className="mt-2 inline-block break-all text-[11px] font-medium text-forest underline"
+                        href={selectedTender.source_url}
+                        target="_blank"
+                        rel="noreferrer"
+                      >
+                        Official source link
+                      </a>
+                    )}
+                  </div>
+                  <div className="shrink-0 rounded-lg bg-[#f5f8f5] px-4 py-3">
+                    <p className="text-[10px] text-[#78857e]">Current closing date</p>
+                    <p className="mt-1 text-xs font-semibold text-ink">
+                      {selectedTender.closing_at
+                        ? new Date(selectedTender.closing_at).toLocaleString()
+                        : "Not recorded"}
+                    </p>
+                  </div>
+                </div>
+                {analysis && (
+                  <div className="mt-5 grid gap-2 sm:grid-cols-4">
+                    {[
+                      ["Documents", analysis.document_count],
+                      ["Extracted", analysis.extracted_document_count],
+                      ["Requirements", analysis.requirement_count],
+                      ["Corrigenda", analysis.corrigendum_count],
+                    ].map(([label, value]) => (
+                      <div key={label} className="rounded-lg border border-[#edf1ee] px-3 py-2.5">
+                        <p className="text-[10px] text-[#78857e]">{label}</p>
+                        <p className="mt-1 text-lg font-semibold text-ink">{value}</p>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </section>
+
+              {analysis && (
+                <section className="rounded-xl border border-[#e8ede9] bg-white p-5 shadow-soft md:p-6">
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div>
+                      <h2 className="text-sm font-semibold text-ink">Preliminary document scan</h2>
+                      <p className="mt-1 text-[11px] text-[#87938c]">
+                        Local keyword matches only. All candidates require human review.
+                      </p>
+                    </div>
+                    <span className="rounded-full bg-[#fbf2e3] px-2.5 py-1 text-[10px] font-semibold text-[#98702e]">
+                      Review required
+                    </span>
+                  </div>
+                  {analysis.source_gaps.length > 0 && (
+                    <div className="mt-4 rounded-lg border border-[#f1e2c6] bg-[#fffaf0] p-3">
+                      <p className="text-[11px] font-semibold text-[#80622d]">Needs confirmation</p>
+                      <ul className="mt-2 space-y-1">
+                        {analysis.source_gaps.map((gap) => (
+                          <li key={gap} className="text-[11px] text-[#80622d]">• {gap}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                  {analysis.documents_requiring_ocr.length > 0 && (
+                    <p className="mt-3 rounded-lg bg-[#f8f5ed] p-3 text-[11px] text-[#80622d]">
+                      OCR is not available for: {analysis.documents_requiring_ocr.join(", ")}
+                    </p>
+                  )}
+                  {analysis.candidate_requirements.length > 0 ? (
+                    <div className="mt-4 space-y-2">
+                      {analysis.candidate_requirements.map((candidate, index) => (
+                        <div
+                          key={`${candidate.source_document_id}-${candidate.kind}-${index}`}
+                          className="rounded-lg border border-[#edf1ee] p-3"
+                        >
+                          <div className="flex flex-col justify-between gap-2 sm:flex-row">
+                            <div>
+                              <p className="text-[10px] font-semibold uppercase tracking-wide text-forest">
+                                {candidate.kind.replace(/_/g, " ")} · {candidate.source_filename}
+                                {candidate.page_number ? ` · page ${candidate.page_number}` : ""}
+                              </p>
+                              <p className="mt-1 text-xs leading-5 text-[#526158]">
+                                {candidate.evidence_quote}
+                              </p>
+                            </div>
+                            <button
+                              className="h-fit shrink-0 rounded-lg border border-[#dfe8e1] px-3 py-2 text-[10px] font-semibold text-forest disabled:opacity-50"
+                              disabled={busy}
+                              onClick={() => void addCandidate(candidate)}
+                            >
+                              Record requirement
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="mt-4 text-xs text-[#87938c]">
+                      No keyword candidates were found in the searchable text.
+                    </p>
+                  )}
+                  <ul className="mt-4 space-y-1 border-t border-[#edf1ee] pt-3">
+                    {analysis.limitations.map((limitation) => (
+                      <li key={limitation} className="text-[10px] leading-4 text-[#87938c]">
+                        {limitation}
+                      </li>
+                    ))}
+                  </ul>
+                </section>
+              )}
+
+              <section className="rounded-xl border border-[#e8ede9] bg-white p-5 shadow-soft md:p-6">
+                <h2 className="text-sm font-semibold text-ink">Tender documents</h2>
+                <form
+                  className="mt-3 flex flex-col gap-2 md:flex-row"
+                  onSubmit={(event) => void uploadDocument(event)}
+                >
+                  <select
+                    className={`${inputClass} md:w-44`}
+                    value={documentType}
+                    onChange={(event) => setDocumentType(event.target.value as TenderDocumentType)}
+                    aria-label="Document type"
+                  >
+                    {tenderDocumentTypes.map((type) => (
+                      <option key={type} value={type}>{type.replace(/_/g, " ")}</option>
+                    ))}
+                  </select>
+                  <input
+                    className={`${inputClass} md:flex-1`}
+                    type="file"
+                    accept=".pdf,.docx,.xlsx,.jpg,.jpeg,.png"
+                    ref={fileInputRef}
+                    onChange={(event) => setFile(event.target.files?.[0] ?? null)}
+                    required
+                  />
+                  <button
+                    className="rounded-lg bg-forest px-4 py-2.5 text-xs font-semibold text-white disabled:opacity-50"
+                    type="submit"
+                    disabled={busy || !file}
+                  >
+                    Upload
+                  </button>
+                </form>
+                {documents.length ? (
+                  <div className="mt-4 divide-y divide-[#edf1ee]">
+                    {documents.map((document) => (
+                      <div key={document.id} className="py-3 first:pt-0 last:pb-0">
+                        <div className="flex flex-col justify-between gap-2 md:flex-row md:items-center">
+                          <div className="min-w-0">
+                            <p className="truncate text-xs font-semibold text-ink">
+                              {document.filename}
+                            </p>
+                            <p className="mt-1 text-[10px] text-[#87938c]">
+                              {document.document_type.replace(/_/g, " ")} · v
+                              {document.version_number} · {document.extraction_status} ·{" "}
+                              {Math.ceil(document.size_bytes / 1024)} KB
+                            </p>
+                          </div>
+                          <div className="flex shrink-0 gap-2">
+                            <button
+                              className="rounded-md border border-[#dfe8e1] px-2.5 py-1.5 text-[10px] font-medium text-forest"
+                              onClick={() => void toggleExtraction(document)}
+                            >
+                              {expandedDocumentId === document.id ? "Hide text" : "View text"}
+                            </button>
+                            <button
+                              className="rounded-md border border-[#dfe8e1] px-2.5 py-1.5 text-[10px] font-medium text-forest"
+                              onClick={() => void downloadDocument(document)}
+                            >
+                              Download
+                            </button>
+                          </div>
+                        </div>
+                        {expandedDocumentId === document.id && (
+                          <pre className="mt-3 max-h-64 overflow-auto whitespace-pre-wrap rounded-lg bg-[#f7f9f7] p-3 text-[10px] leading-5 text-[#526158]">
+                            {extractedText || "No searchable text was extracted."}
+                          </pre>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="mt-4 text-xs text-[#87938c]">No tender documents uploaded yet.</p>
+                )}
+              </section>
+
+              <section className="grid gap-5 lg:grid-cols-2">
+                <div className="rounded-xl border border-[#e8ede9] bg-white p-5 shadow-soft">
+                  <h2 className="text-sm font-semibold text-ink">Recorded requirements</h2>
+                  {requirements.length ? (
+                    <ul className="mt-3 space-y-2">
+                      {requirements.map((requirement) => (
+                        <li
+                          key={requirement.id}
+                          className="flex items-start justify-between gap-3 rounded-lg border border-[#edf1ee] p-3"
+                        >
+                          <div>
+                            <p className="text-[10px] font-semibold uppercase text-forest">
+                              {requirement.kind.replace(/_/g, " ")}
+                            </p>
+                            <p className="mt-1 text-xs leading-5 text-[#526158]">
+                              {requirement.description}
+                            </p>
+                            {requirement.source_document_id && (
+                              <p className="mt-1 text-[10px] text-[#87938c]">
+                                Source:{" "}
+                                {documents.find((doc) => doc.id === requirement.source_document_id)
+                                  ?.filename ?? "document"}
+                              </p>
+                            )}
+                          </div>
+                          <button
+                            className="shrink-0 text-[10px] font-medium text-[#9b5b47] hover:underline"
+                            onClick={() => void removeRequirement(requirement.id)}
+                            disabled={busy}
+                          >
+                            Remove
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <p className="mt-3 text-xs text-[#87938c]">
+                      Promote a scan candidate above or add requirements after reviewing the source.
+                    </p>
+                  )}
+                </div>
+                <div className="rounded-xl border border-[#e8ede9] bg-white p-5 shadow-soft">
+                  <h2 className="text-sm font-semibold text-ink">Corrigendum history</h2>
+                  <form className="mt-3 space-y-2" onSubmit={(event) => void addCorrigendum(event)}>
+                    <input
+                      className={inputClass}
+                      value={corrigendumReference}
+                      onChange={(event) => setCorrigendumReference(event.target.value)}
+                      placeholder="Official corrigendum reference"
+                      required
+                      maxLength={120}
+                    />
+                    <input
+                      className={inputClass}
+                      value={corrigendumTitle}
+                      onChange={(event) => setCorrigendumTitle(event.target.value)}
+                      placeholder="Change title"
+                      required
+                      maxLength={500}
+                    />
+                    <textarea
+                      className={inputClass}
+                      value={corrigendumSummary}
+                      onChange={(event) => setCorrigendumSummary(event.target.value)}
+                      placeholder="Summarize the official change"
+                      required
+                      maxLength={5000}
+                      rows={2}
+                    />
+                    <label className="block text-[10px] font-medium text-[#748178]">
+                      Revised closing date (optional)
+                      <input
+                        className={`${inputClass} mt-1`}
+                        type="datetime-local"
+                        value={corrigendumClosingAt}
+                        onChange={(event) => setCorrigendumClosingAt(event.target.value)}
+                      />
+                    </label>
+                    <select
+                      className={inputClass}
+                      value={corrigendumDocumentId}
+                      onChange={(event) => setCorrigendumDocumentId(event.target.value)}
+                    >
+                      <option value="">Link a source document (optional)</option>
+                      {documents.map((document) => (
+                        <option key={document.id} value={document.id}>{document.filename}</option>
+                      ))}
+                    </select>
+                    <button
+                      className="rounded-lg border border-[#dfe8e1] px-3 py-2 text-[10px] font-semibold text-forest disabled:opacity-50"
+                      type="submit"
+                      disabled={busy}
+                    >
+                      Record corrigendum
+                    </button>
+                  </form>
+                  {corrigenda.length ? (
+                    <ol className="mt-4 space-y-3 border-l border-[#dfe8e1] pl-4">
+                      {corrigenda.map((item) => (
+                        <li key={item.id} className="relative">
+                          <span className="absolute -left-[21px] top-1 h-2 w-2 rounded-full bg-forest" />
+                          <p className="text-[10px] font-semibold text-forest">
+                            {item.external_id} · {item.title}
+                          </p>
+                          <p className="mt-1 text-[11px] leading-5 text-[#526158]">{item.summary}</p>
+                          {item.revised_closing_at && (
+                            <p className="mt-1 text-[10px] text-[#78857e]">
+                              Revised close: {new Date(item.revised_closing_at).toLocaleString()}
+                            </p>
+                          )}
+                        </li>
+                      ))}
+                    </ol>
+                  ) : (
+                    <p className="mt-3 text-xs text-[#87938c]">No corrigenda recorded.</p>
+                  )}
+                </div>
+              </section>
+            </div>
+          ) : (
+            <section className="rounded-xl border border-dashed border-[#dfe6e1] bg-white px-6 py-10 text-center">
+              <h2 className="text-sm font-semibold text-ink">Select or add a tender</h2>
+              <p className="mt-2 text-xs text-[#78857e]">
+                Tender records are private to this company workspace.
+              </p>
+            </section>
+          )}
+        </div>
+      )}
     </div>
   );
 }

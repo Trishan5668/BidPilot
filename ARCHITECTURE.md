@@ -2,7 +2,7 @@
 
 ## Current implementation boundary
 
-The first milestone implements the desktop-ready UI, authenticated REST API, company workspaces, and database foundation. Milestone 2 adds the Company Intelligence Vault: private file storage adapters, supported document validation and text extraction, source maps, reviewable facts, version history, expiry, configurable requirements, and completeness reporting. Tender, eligibility, generation, and participation entities remain schema foundations only.
+Milestone 1 implements the desktop-ready UI, authenticated REST API, company workspaces, and database foundation. Milestone 2 adds the Company Intelligence Vault. Milestone 3 adds company-scoped tender records, secure tender document storage and extraction, locally generated keyword candidates, manually confirmed requirements, and corrigendum history. Milestone 4 adds a tenant-scoped product catalogue, human-reviewed evidence, deterministic eligibility rules, product comparisons, and saved readiness reports. Document generation and participation remain unimplemented.
 
 ## Components and data flow
 
@@ -43,14 +43,28 @@ Development/tests use atomic writes to a private local directory. Production con
 
 SQLite is intended only for local development and tests. PostgreSQL is the shared/hosted target. Alembic migrations manage document, extraction, version, fact revision, and requirement tables.
 
+## Tender intelligence
+
+Tender intake is user-entered and tenant-scoped; the API does not fetch external URLs or connect to GeM. Tender files use the private storage adapter and the existing PDF, DOCX, and XLSX extraction pipeline with source locators. The preliminary analysis is a bounded local keyword scan that returns exact evidence fragments as unverified candidates; it does not determine legal eligibility or imply a complete review. Users must explicitly record a requirement after reviewing its source.
+
+Corrigenda are recorded with their source reference and optional linked tender document. If an amendment supplies a revised closing date, that date becomes the tender's current closing date while the amendment remains in history. No portal polling or automatic source verification is performed.
+
+## Eligibility and products
+
+Products are company-scoped and store bounded JSON specifications. Company Vault documents can be linked as product sources; a reviewer must explicitly verify product data, and editing specifications or changing source links invalidates that review. Product verification requires at least one current, verified company document.
+
+Tender requirements can be marked mandatory or optional and configured with deterministic rules for human-verified company facts, current verified document categories, or human-reviewed product specifications. Comparisons support explicit operators and dot-separated value paths. Evaluations use only current evidence, preserve source identifiers and product comparisons in timestamped reports, and leave missing or incomparable evidence unknown. Reports are not legal eligibility decisions, bid approvals, or submissions; a human must verify tender interpretation and the final bid.
+
+The rules run locally in the API without AI or external portal calls. The schema migration refuses to invent authorship for existing eligibility reports and rejects duplicate product-source links before enforcing uniqueness.
+
 ## AI gateway
 
 AI provider/model/usage tables are placeholders for later work. No provider adapter, credential management, AI call, cost calculation, quota enforcement, or fallback behavior is implemented. No supplied model catalog or price is treated as verified live configuration.
 
 ## Local agent and guided participation
 
-There is no local browser agent, WebSocket endpoint, device credential flow, GeM integration, or portal automation in this milestone. Any future implementation must connect outbound, enforce explicit allow-listed actions, pause at human-authentication/legal/financial controls, and leave final submission under human control. Browser portal cookies and credentials must never be sent to the frontend or remote service.
+There is no local browser agent, WebSocket endpoint, device credential flow, live GeM integration, or portal automation. Any future implementation must connect outbound, enforce explicit allow-listed actions, pause at human-authentication/legal/financial controls, and leave final submission under human control. Browser portal cookies and credentials must never be sent to the frontend or remote service.
 
 ## Observability and errors
 
-The API assigns a request ID, returns a consistent error envelope, logs structured JSON without request bodies or secret values, and exposes liveness/readiness checks. Persistent audit rows cover account/company changes and vault uploads, reviews, archives, fact revisions, and requirement changes. Broader audit coverage is still required for future tender and participation workflows.
+The API assigns a request ID, returns a consistent error envelope, logs structured JSON without request bodies or secret values, and exposes liveness/readiness checks. Persistent audit rows cover account/company changes, vault activity, tender changes, uploaded tender files, confirmed requirement records, and corrigenda. Broader audit coverage is still required for future participation workflows.

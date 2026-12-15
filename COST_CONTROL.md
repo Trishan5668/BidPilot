@@ -2,7 +2,7 @@
 
 ## Current implementation
 
-No AI provider is configured or called. There are no provider credentials, paid services, model requests, or model-specific costs. The AI provider, model-profile, and usage tables are foundation schema only.
+No AI provider is configured or called. Tender analysis uses a local keyword scan and has no provider cost. There are no provider credentials, paid services, model requests, or model-specific costs. The AI provider, model-profile, and usage tables are foundation schema only.
 
 ## Future requirements
 

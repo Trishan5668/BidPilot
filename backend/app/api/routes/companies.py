@@ -12,6 +12,7 @@ from app.db.models import (
     CompanyRole,
     Participation,
     Tender,
+    utc_now,
     User,
     new_id,
 )
@@ -161,6 +162,15 @@ def dashboard_summary(
         )
         .scalar()
     )
+    active_tenders = (
+        db.query(func.count(Tender.id))
+        .filter(
+            Tender.company_id.in_(company_ids),
+            Tender.status == "open",
+            (Tender.closing_at.is_(None)) | (Tender.closing_at >= utc_now()),
+        )
+        .scalar()
+    )
     return DashboardSummary(
         company_count=db.query(func.count(Company.id))
         .filter(Company.id.in_(company_ids), Company.is_archived.is_(False))
@@ -168,7 +178,7 @@ def dashboard_summary(
         or 0,
         document_count=document_count or 0,
         pending_document_verification_count=pending_documents or 0,
-        active_tender_count=None,
+        active_tender_count=active_tenders or 0,
         matching_tender_count=None,
         tenders_requiring_attention_count=None,
         missing_document_count=None,

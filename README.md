@@ -1,6 +1,6 @@
 # BidPilot AI
 
-BidPilot AI is a desktop-first workspace for managing client companies and, in later milestones, GeM tender intelligence and guided bid preparation. The current implementation includes the **Milestone 1 foundation** and the **core Milestone 2 Company Intelligence Vault**. Users can upload supported company documents, review extracted text, record source-backed facts, and manage document verification, versions, expiry, and completeness. It does not connect to GeM or an AI provider; OCR and malware scanning are not implemented.
+BidPilot AI is a desktop-first workspace for managing client companies, company evidence, and tender intelligence. The current implementation includes the **Milestone 1 foundation**, **Milestone 2 Company Intelligence Vault**, core **Milestone 3 Tender Intelligence**, and **Milestone 4 Eligibility and Products**. Users can manage products with linked company evidence, configure deterministic tender requirement rules, compare current reviewed evidence, and retain timestamped readiness reports for human review. Tender intake remains manual; the app does not connect to GeM or an AI provider. OCR and malware scanning are not implemented.
 
 ## Architecture
 
@@ -53,7 +53,7 @@ Start the frontend in a second terminal from `frontend/`:
 npm run dev
 ```
 
-Open the frontend at `http://localhost:3000`. The API listens at `http://localhost:8000`; its OpenAPI page is at `/docs`. Create an account in the UI, add a client company, then use Company Vault to upload supported files and review the extracted text and evidence.
+Open the frontend at `http://localhost:3000`. The API listens at `http://localhost:8000`; its OpenAPI page is at `/docs`. Create an account in the UI, add a client company, then use Company Vault, Tender Intelligence, Product Catalogue, and Eligibility Reports to manage evidence and user-entered tender records.
 
 ## Running the local agent
 
@@ -75,4 +75,4 @@ See [TESTING.md](./TESTING.md) for commands and current coverage. The backend te
 
 ## Current scope
 
-Tender discovery and analysis, AI-based fact extraction, OCR, malware scanning, eligibility, document generation, approvals, local-agent communication, and bid participation are pending; see [IMPLEMENTATION_STATUS.md](./IMPLEMENTATION_STATUS.md) for the current boundaries.
+Live GeM import, AI-based analysis, OCR, malware scanning, document generation, approvals, local-agent communication, and bid participation are pending. Eligibility reports are deterministic decision support only, not legal decisions or bid approvals. See [IMPLEMENTATION_STATUS.md](./IMPLEMENTATION_STATUS.md) for the current boundaries.

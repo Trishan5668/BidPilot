@@ -257,11 +257,26 @@ class Product(Base):
     name: Mapped[str] = mapped_column(String(200))
     sku: Mapped[str | None] = mapped_column(String(100))
     specifications: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    review_status: Mapped[str] = mapped_column(String(32), default="UNVERIFIED")
+    reviewed_by: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    review_note: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, onupdate=utc_now
+    )
 
 
 class ProductDocument(Base):
     __tablename__ = "product_documents"
+    __table_args__ = (
+        UniqueConstraint(
+            "company_id",
+            "product_id",
+            "document_id",
+            name="uq_product_documents_company_product_document",
+        ),
+    )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
     company_id: Mapped[str] = mapped_column(ForeignKey("companies.id", ondelete="CASCADE"), index=True)
@@ -273,35 +288,82 @@ class ProductDocument(Base):
 
 class Tender(Base):
     __tablename__ = "tenders"
+    __table_args__ = (
+        UniqueConstraint("company_id", "external_id", name="uq_tenders_company_external_id"),
+        Index("ix_tenders_company_status", "company_id", "status"),
+    )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
-    external_id: Mapped[str] = mapped_column(String(120), unique=True, index=True)
+    company_id: Mapped[str] = mapped_column(
+        ForeignKey("companies.id", ondelete="CASCADE"), index=True
+    )
+    external_id: Mapped[str] = mapped_column(String(120))
     title: Mapped[str] = mapped_column(String(500))
-    status: Mapped[str] = mapped_column(String(40), index=True)
+    buyer: Mapped[str | None] = mapped_column(String(250))
+    category: Mapped[str | None] = mapped_column(String(160))
+    description: Mapped[str | None] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(String(40), default="open", index=True)
     source_url: Mapped[str | None] = mapped_column(String(2048))
+    published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     closing_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_by: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, onupdate=utc_now
+    )
 
 
 class TenderDocument(Base):
     __tablename__ = "tender_documents"
+    __table_args__ = (
+        UniqueConstraint("tender_id", "sha256", name="uq_tender_documents_tender_sha256"),
+        UniqueConstraint(
+            "tender_id",
+            "document_type",
+            "version_number",
+            name="uq_tender_documents_tender_type_version",
+        ),
+    )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
     tender_id: Mapped[str] = mapped_column(ForeignKey("tenders.id", ondelete="CASCADE"), index=True)
     filename: Mapped[str] = mapped_column(String(255))
     storage_key: Mapped[str] = mapped_column(String(512))
     document_type: Mapped[str] = mapped_column(String(80))
+    content_type: Mapped[str] = mapped_column(String(120))
+    size_bytes: Mapped[int] = mapped_column(Integer)
     sha256: Mapped[str] = mapped_column(String(64))
+    version_number: Mapped[int] = mapped_column(Integer, default=1)
+    extraction_status: Mapped[str] = mapped_column(String(40), default="NOT_PROCESSED")
+    extraction_method: Mapped[str] = mapped_column(String(80), default="none")
+    extracted_text: Mapped[str] = mapped_column(Text, default="")
+    source_map: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
+    character_count: Mapped[int] = mapped_column(Integer, default=0)
+    uploaded_by: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
 
 
 class Corrigendum(Base):
     __tablename__ = "corrigenda"
+    __table_args__ = (
+        UniqueConstraint("tender_id", "external_id", name="uq_corrigenda_tender_external_id"),
+        Index("ix_corrigenda_tender_published_at", "tender_id", "published_at"),
+    )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
     tender_id: Mapped[str] = mapped_column(ForeignKey("tenders.id", ondelete="CASCADE"), index=True)
     external_id: Mapped[str] = mapped_column(String(120))
+    title: Mapped[str] = mapped_column(String(500))
+    summary: Mapped[str] = mapped_column(Text)
     published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    revised_closing_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    source_url: Mapped[str | None] = mapped_column(String(2048))
+    source_document_id: Mapped[str | None] = mapped_column(
+        ForeignKey("tender_documents.id", ondelete="SET NULL")
+    )
     content_hash: Mapped[str | None] = mapped_column(String(64))
+    created_by: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
 
 
 class Requirement(Base):
@@ -315,6 +377,8 @@ class Requirement(Base):
         ForeignKey("tender_documents.id", ondelete="SET NULL")
     )
     source_evidence: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    is_mandatory: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    evaluation_rule: Mapped[dict[str, Any] | None] = mapped_column(JSON)
 
 
 class EligibilityCheck(Base):
@@ -326,6 +390,7 @@ class EligibilityCheck(Base):
     tender_id: Mapped[str] = mapped_column(ForeignKey("tenders.id", ondelete="CASCADE"), index=True)
     status: Mapped[str] = mapped_column(String(32))
     results: Mapped[dict[str, Any]] = mapped_column(JSON)
+    created_by: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
 
 

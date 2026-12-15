@@ -59,7 +59,7 @@ The static desktop bundle uses `npm run build` and `npm run tauri:build`. On Win
 
 ## Vault extraction and remaining integrations
 
-The vault extracts text locally from PDF, DOCX, and XLSX files. Images and scanned pages are explicitly flagged for OCR, which is not implemented. AI-based fact extraction and malware scanning are also not implemented; fact values are user-entered and remain unverified until human review. No AI provider or cloud storage service is provisioned by this repository.
+The vault and tender workspace extract text locally from PDF, DOCX, and XLSX files. Images and scanned pages are explicitly flagged for OCR, which is not implemented. Tender intake and corrigendum updates are manually entered; no live GeM connection, external-source polling, AI analysis, or source verification is configured. Tender keyword matches are unverified candidates and require human review. Malware scanning is not implemented, and no cloud storage service is provisioned by this repository.
 
 ## Local agent
 
