@@ -4,7 +4,7 @@ import re
 from typing import Literal
 from urllib.parse import urlsplit
 
-from pydantic import field_validator, model_validator
+from pydantic import SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -44,9 +44,9 @@ class Settings(BaseSettings):
     smtp_timeout_seconds: int = 15
     invitation_expiry_hours: int = 168
     ai_enabled: bool = False
-    ai_base_url: str | None = None
-    ai_api_key: str | None = None
-    ai_model: str = "gpt-4o-mini"
+    gemini_api_key: SecretStr | None = None
+    gemini_base_url: str = "https://generativelanguage.googleapis.com/v1beta"
+    gemini_model: str = "gemini-2.5-flash"
     ai_monthly_token_limit: int = 0
     ai_max_input_characters: int = 100_000
     ai_max_output_tokens: int = 4_000
@@ -198,25 +198,23 @@ class Settings(BaseSettings):
             if not self.frontend_base_url.startswith("https://"):
                 raise ValueError("Production FRONTEND_BASE_URL must use HTTPS")
         if self.ai_enabled:
-            if not self.ai_api_key or not self.ai_base_url or self.ai_monthly_token_limit <= 0:
-                raise ValueError(
-                    "Enabled AI requires an API key, base URL, and positive monthly token limit"
-                )
-            parsed_ai_url = urlsplit(self.ai_base_url)
-            if (
-                parsed_ai_url.scheme not in {"https", "http"}
-                or not parsed_ai_url.hostname
-                or parsed_ai_url.username is not None
-                or parsed_ai_url.password is not None
-                or (self.app_env == "production" and parsed_ai_url.scheme != "https")
-            ):
-                raise ValueError("AI_BASE_URL must be an absolute HTTPS URL in production")
-            if parsed_ai_url.scheme == "http" and parsed_ai_url.hostname not in {
-                "localhost",
-                "127.0.0.1",
-                "::1",
-            }:
-                raise ValueError("Non-local AI providers must use HTTPS")
+            api_key = self.gemini_api_key.get_secret_value() if self.gemini_api_key else ""
+            if not api_key.strip():
+                raise ValueError("Enabled AI requires a Gemini API key")
+            if self.ai_monthly_token_limit <= 0:
+                raise ValueError("Enabled AI requires a positive monthly token limit")
+        parsed_gemini_url = urlsplit(self.gemini_base_url)
+        if (
+            parsed_gemini_url.scheme != "https"
+            or not parsed_gemini_url.hostname
+            or parsed_gemini_url.username is not None
+            or parsed_gemini_url.password is not None
+            or parsed_gemini_url.query
+            or parsed_gemini_url.fragment
+        ):
+            raise ValueError("GEMINI_BASE_URL must be an absolute HTTPS URL without credentials")
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,159}", self.gemini_model):
+            raise ValueError("GEMINI_MODEL must be a valid Gemini model identifier")
         if self.storage_backend == "s3":
             required = {
                 "STORAGE_BUCKET": self.storage_bucket,

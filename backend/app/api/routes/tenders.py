@@ -962,7 +962,7 @@ def analyze_tender_with_ai(
         id=new_id(),
         company_id=company_id,
         provider_id=None,
-        model_id=settings.ai_model,
+        model_id=settings.gemini_model,
         task_type="tender_analysis_reservation",
         input_tokens=reserved_tokens,
         output_tokens=0,
@@ -979,12 +979,12 @@ def analyze_tender_with_ai(
         )
         candidates: list[AnalysisCandidate] = []
         for candidate in result.output.candidate_requirements:
-            start = document.extracted_text.find(candidate.evidence_quote)
-            if start < 0:
+            span = locate_evidence_quote(document.extracted_text, candidate.evidence_quote)
+            if span is None:
                 raise AIAnalysisInvalidResponse(
                     "The AI provider returned a quote that is not present in the source"
                 )
-            end = start + len(candidate.evidence_quote)
+            start, end = span
             source = next(
                 (
                     item
@@ -1044,7 +1044,7 @@ def analyze_tender_with_ai(
             resource_type="tender_document",
             resource_id=document.id,
             details={
-                "model_id": settings.ai_model,
+                "model_id": settings.gemini_model,
                 "candidate_count": len(candidates),
                 "input_tokens": result.input_tokens,
                 "output_tokens": result.output_tokens,
@@ -1054,7 +1054,7 @@ def analyze_tender_with_ai(
     )
     db.commit()
     return AIAnalysisRead(
-        model_id=settings.ai_model,
+        model_id=settings.gemini_model,
         candidate_requirements=candidates,
         source_gaps=result.output.source_gaps,
         input_tokens=result.input_tokens,

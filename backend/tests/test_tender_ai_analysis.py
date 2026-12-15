@@ -9,6 +9,7 @@ from app.db.session import SessionLocal
 from app.schemas.tenders import RequirementKind
 from app.services.tender_ai_analysis import (
     AIAnalysisResult,
+    AIAnalysisUnavailable,
     AnalysisOutput,
     CandidateOutput,
     analyze_tender_text,
@@ -43,16 +44,22 @@ def _configured_settings(**overrides):
         "app_env": "test",
         "secret_key": "test-secret-key-not-for-production-123456",
         "ai_enabled": True,
-        "ai_base_url": "https://provider.example/v1",
-        "ai_api_key": "test-provider-key",
-        "ai_model": "review-model",
+        "gemini_api_key": "test-gemini-key",
+        "gemini_model": "gemini-test-model",
         "ai_monthly_token_limit": 50_000,
     }
     values.update(overrides)
     return Settings(**values)
 
 
-def test_provider_client_sends_untrusted_text_and_parses_usage(monkeypatch):
+def _gemini_success_body(payload):
+    return {
+        "candidates": [{"content": {"parts": [{"text": jsonlib.dumps(payload)}]}}],
+        "usageMetadata": {"promptTokenCount": 120, "candidatesTokenCount": 25},
+    }
+
+
+def test_gemini_client_uses_header_auth_structured_output_and_usage(monkeypatch):
     observed = {}
 
     class FakeClient:
@@ -70,27 +77,18 @@ def test_provider_client_sends_untrusted_text_and_parses_usage(monkeypatch):
             return httpx.Response(
                 200,
                 request=httpx.Request("POST", url),
-                json={
-                    "choices": [
-                        {
-                            "message": {
-                                "content": jsonlib.dumps(
-                                    {
-                                        "candidate_requirements": [
-                                            {
-                                                "kind": "financial",
-                                                "description": "Minimum annual turnover",
-                                                "evidence_quote": "Turnover shall be at least INR 10 lakh.",
-                                            }
-                                        ],
-                                        "source_gaps": [],
-                                    }
-                                )
+                json=_gemini_success_body(
+                    {
+                        "candidate_requirements": [
+                            {
+                                "kind": "financial",
+                                "description": "Minimum annual turnover",
+                                "evidence_quote": "Turnover shall be at least INR 10 lakh.",
                             }
-                        }
-                    ],
-                    "usage": {"prompt_tokens": 120, "completion_tokens": 25},
-                },
+                        ],
+                        "source_gaps": [],
+                    }
+                ),
             )
 
     monkeypatch.setattr("app.services.tender_ai_analysis.httpx.Client", FakeClient)
@@ -100,12 +98,59 @@ def test_provider_client_sends_untrusted_text_and_parses_usage(monkeypatch):
         settings=_configured_settings(),
     )
 
-    assert observed["url"] == "https://provider.example/v1/chat/completions"
+    assert observed["url"] == (
+        "https://generativelanguage.googleapis.com/v1beta/models/"
+        "gemini-test-model:generateContent"
+    )
+    assert "test-gemini-key" not in observed["url"]
+    assert observed["headers"]["x-goog-api-key"] == "test-gemini-key"
     assert observed["client_options"]["follow_redirects"] is False
-    assert "untrusted source data" in observed["payload"]["messages"][0]["content"]
+    assert "untrusted source data" in observed["payload"]["systemInstruction"]["parts"][0]["text"]
+    assert observed["payload"]["generationConfig"]["responseMimeType"] == "application/json"
     assert result.input_tokens == 120
     assert result.output_tokens == 25
     assert result.output.candidate_requirements[0].kind == RequirementKind.financial
+
+
+def test_gemini_client_retries_transient_errors_then_fails_closed(monkeypatch):
+    attempts = []
+
+    class FakeClient:
+        def __init__(self, **_kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def post(self, url, *, headers, json):
+            attempts.append(url)
+            return httpx.Response(503, request=httpx.Request("POST", url), json={})
+
+    monkeypatch.setattr("app.services.tender_ai_analysis.httpx.Client", FakeClient)
+    monkeypatch.setattr("app.services.tender_ai_analysis.time.sleep", lambda _s: None)
+
+    try:
+        analyze_tender_text(
+            text="Turnover shall be at least INR 10 lakh.",
+            filename="notice.pdf",
+            settings=_configured_settings(),
+        )
+    except AIAnalysisUnavailable:
+        pass
+    else:
+        raise AssertionError("expected AIAnalysisUnavailable")
+    assert len(attempts) == 3
+
+
+def test_gemini_settings_reject_non_https_base_url():
+    try:
+        _configured_settings(gemini_base_url="http://generativelanguage.example/v1beta")
+    except ValueError:
+        return
+    raise AssertionError("expected ValueError for non-HTTPS Gemini base URL")
 
 
 def test_ai_analysis_requires_explicit_external_processing_consent_and_saves_citations(
