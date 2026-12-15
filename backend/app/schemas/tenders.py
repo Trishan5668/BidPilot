@@ -1,6 +1,6 @@
 from datetime import datetime
 from enum import Enum
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -256,3 +256,19 @@ class TenderAnalysis(BaseModel):
     analysis_method: str
     review_required: bool = True
     limitations: list[str]
+
+
+class AIAnalysisRequest(BaseModel):
+    tender_document_id: str
+    confirm_external_processing: Literal[True]
+
+
+class AIAnalysisRead(BaseModel):
+    model_id: str
+    candidate_requirements: list[AnalysisCandidate]
+    source_gaps: list[str]
+    input_tokens: int
+    output_tokens: int
+    estimated_cost_microusd: int | None
+    human_review_required: Literal[True] = True
+    external_processing_confirmed: Literal[True] = True

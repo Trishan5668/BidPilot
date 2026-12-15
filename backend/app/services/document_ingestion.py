@@ -1,4 +1,5 @@
 import io
+import subprocess
 import stat
 import warnings
 import zipfile
@@ -12,6 +13,8 @@ from docx.opc.exceptions import PackageNotFoundError
 from openpyxl import load_workbook
 from openpyxl.utils.exceptions import InvalidFileException
 from PIL import Image, UnidentifiedImageError
+
+from app.core.config import Settings, get_settings
 
 
 MAX_UNCOMPRESSED_BYTES = 100 * 1024 * 1024
@@ -41,6 +44,14 @@ class InvalidDocumentContent(ValueError):
 
 
 class UploadTooLarge(ValueError):
+    pass
+
+
+class OCRUnavailable(RuntimeError):
+    pass
+
+
+class OCRProcessingError(RuntimeError):
     pass
 
 
@@ -173,14 +184,22 @@ def _validate_office_package(content: bytes, extension: str) -> None:
         raise InvalidDocumentContent("The Office document package is invalid") from exc
 
 
-def extract_document_text(filename: str, content: bytes) -> ExtractionResult:
+def extract_document_text(
+    filename: str,
+    content: bytes,
+    settings: Settings | None = None,
+) -> ExtractionResult:
+    config = settings or get_settings()
     extension = PurePosixPath(filename).suffix.lower()
     if extension == ".pdf":
-        return _extract_pdf(content)
+        return _extract_pdf(content, config)
     if extension == ".docx":
         return _extract_docx(content)
     if extension == ".xlsx":
         return _extract_xlsx(content)
+    if extension in {".jpg", ".jpeg", ".png"} and config.ocr_enabled:
+        text = _run_tesseract(content, config)
+        return _build_result([("image:1", text)], "tesseract")
     return ExtractionResult(
         status="OCR_REQUIRED",
         method="none",
@@ -246,7 +265,7 @@ def _build_result(
     )
 
 
-def _extract_pdf(content: bytes) -> ExtractionResult:
+def _extract_pdf(content: bytes, settings: Settings) -> ExtractionResult:
     try:
         document = pymupdf.open(stream=content, filetype="pdf")
     except pymupdf.FileDataError as exc:
@@ -258,6 +277,8 @@ def _extract_pdf(content: bytes) -> ExtractionResult:
             return ExtractionResult("LIMIT_REACHED", "pymupdf", "", [], 0)
         segments: list[tuple[str, str]] = []
         empty_pages: list[int] = []
+        ocr_pages = 0
+        limit_reached = False
         for index in range(len(document)):
             page = document.load_page(index)
             page_text = page.get_text("text")
@@ -265,15 +286,70 @@ def _extract_pdf(content: bytes) -> ExtractionResult:
                 raise InvalidDocumentContent("The PDF text layer is invalid")
             text = page_text.strip()
             locator = f"page:{index + 1}"
-            segments.append((locator, text))
-            if not text and page.get_images():
+            if text:
+                segments.append((locator, text))
+                continue
+            if not page.get_images():
+                segments.append((locator, text))
+                continue
+            if not settings.ocr_enabled:
                 empty_pages.append(index + 1)
+                segments.append((locator, text))
+                continue
+            if ocr_pages >= settings.ocr_max_pages:
+                limit_reached = True
+                empty_pages.append(index + 1)
+                segments.append((locator, text))
+                continue
+            scale = settings.ocr_dpi / 72
+            if page.rect.width * page.rect.height * scale * scale > MAX_IMAGE_PIXELS:
+                limit_reached = True
+                segments.append((locator, text))
+                continue
+            pixmap = page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), alpha=False)
+            segments.append((locator, _run_tesseract(pixmap.tobytes("png"), settings)))
+            ocr_pages += 1
     return _build_result(
         segments,
-        "pymupdf",
+        "pymupdf+tesseract" if ocr_pages else "pymupdf",
         empty_pages=empty_pages,
         ocr_required=bool(empty_pages),
+        limit_reached=limit_reached,
     )
+
+
+def _run_tesseract(image_bytes: bytes, settings: Settings) -> str:
+    if not settings.ocr_enabled:
+        raise OCRUnavailable("OCR is disabled")
+    command = [
+        settings.ocr_tesseract_command,
+        "stdin",
+        "stdout",
+        "-l",
+        settings.ocr_languages,
+        "--psm",
+        "6",
+    ]
+    try:
+        result = subprocess.run(
+            command,
+            input=image_bytes,
+            capture_output=True,
+            timeout=settings.ocr_timeout_seconds,
+            check=False,
+        )
+    except FileNotFoundError as exc:
+        raise OCRUnavailable("Tesseract is not installed or configured") from exc
+    except subprocess.TimeoutExpired as exc:
+        raise OCRProcessingError("OCR exceeded the configured processing time limit") from exc
+    except OSError as exc:
+        raise OCRUnavailable("Tesseract could not be started") from exc
+    if result.returncode != 0:
+        raise OCRProcessingError("Tesseract could not process the uploaded image")
+    try:
+        return result.stdout.decode("utf-8", errors="strict").strip()
+    except UnicodeDecodeError as exc:
+        raise OCRProcessingError("Tesseract returned invalid text") from exc
 
 
 def _extract_docx(content: bytes) -> ExtractionResult:

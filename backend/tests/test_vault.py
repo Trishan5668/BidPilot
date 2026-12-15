@@ -17,7 +17,33 @@ def test_production_requires_configured_s3_storage():
         Settings(app_env="production", secret_key="x" * 32)
 
     with pytest.raises(ValidationError, match="S3 storage configuration is incomplete"):
-        Settings(app_env="production", secret_key="x" * 32, storage_backend="s3")
+        Settings(
+            app_env="production",
+            secret_key="x" * 32,
+            storage_backend="s3",
+            malware_scan_enabled=True,
+            ocr_enabled=True,
+            smtp_host="smtp.example.com",
+            smtp_username="mailer",
+            smtp_password="mail-secret",
+            smtp_from_email="noreply@example.com",
+            frontend_base_url="https://bidpilot.example.com",
+        )
+
+    with pytest.raises(ValidationError, match="enable ClamAV malware scanning"):
+        Settings(
+            app_env="production",
+            secret_key="x" * 32,
+            storage_backend="s3",
+            storage_bucket="private-documents",
+            storage_access_key="test-access-key",
+            storage_secret_key="test-secret-key",
+            smtp_host="smtp.example.com",
+            smtp_username="mailer",
+            smtp_password="mail-secret",
+            smtp_from_email="noreply@example.com",
+            frontend_base_url="https://bidpilot.example.com",
+        )
 
     settings = Settings(
         app_env="production",
@@ -26,6 +52,13 @@ def test_production_requires_configured_s3_storage():
         storage_bucket="private-documents",
         storage_access_key="test-access-key",
         storage_secret_key="test-secret-key",
+        malware_scan_enabled=True,
+        ocr_enabled=True,
+        smtp_host="smtp.example.com",
+        smtp_username="mailer",
+        smtp_password="mail-secret",
+        smtp_from_email="noreply@example.com",
+        frontend_base_url="https://bidpilot.example.com",
     )
     assert settings.storage_backend == "s3"
 
@@ -428,6 +461,58 @@ def test_document_extraction_supports_docx_xlsx_and_upload_limits():
     scanned_pdf = extract_document_text("scan.pdf", pdf.tobytes())
     pdf.close()
     assert scanned_pdf.status == "OCR_REQUIRED"
+
+
+def test_ocr_extracts_scanned_pdf_and_image_text(monkeypatch):
+    settings = Settings(
+        app_env="test",
+        secret_key="x" * 32,
+        ocr_enabled=True,
+    )
+    image = Image.new("RGB", (20, 20), color="white")
+    image_buffer = BytesIO()
+    image.save(image_buffer, format="PNG")
+    monkeypatch.setattr(
+        "app.services.document_ingestion._run_tesseract",
+        lambda image_bytes, config: "recognized tender text",
+    )
+
+    image_result = extract_document_text("scan.png", image_buffer.getvalue(), settings)
+    assert image_result.status == "READY"
+    assert "recognized tender text" in image_result.extracted_text
+    assert image_result.source_map[0]["locator"] == "image:1"
+
+    pdf = pymupdf.open()
+    page = pdf.new_page()
+    page.insert_image(page.rect, stream=image_buffer.getvalue())
+    scanned_pdf = extract_document_text("scan.pdf", pdf.tobytes(), settings)
+    pdf.close()
+    assert scanned_pdf.status == "READY"
+    assert scanned_pdf.method == "pymupdf+tesseract"
+    assert scanned_pdf.source_map[0]["page_number"] == 1
+
+
+def test_upload_is_rejected_if_malware_scanner_is_unavailable(client, monkeypatch):
+    headers = _register_and_login(client)
+    company_id = _create_company(client, headers)
+
+    def unavailable(_content):
+        from app.services.malware_scanner import ScannerUnavailable
+
+        raise ScannerUnavailable("scanner down")
+
+    monkeypatch.setattr("app.api.routes.vault.scan_uploaded_content", unavailable)
+    response = client.post(
+        f"/api/v1/companies/{company_id}/documents",
+        headers=headers,
+        data={"category": "other"},
+        files={"file": ("certificate.pdf", _pdf("Certificate"), "application/pdf")},
+    )
+    assert response.status_code == 503
+    assert client.get(
+        f"/api/v1/companies/{company_id}/documents",
+        headers=headers,
+    ).json() == []
 
 
 def test_docx_fact_evidence_uses_paragraph_source_locator(client):

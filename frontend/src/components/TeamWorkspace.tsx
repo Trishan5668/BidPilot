@@ -1,7 +1,13 @@
 "use client";
 
 import { FormEvent, useCallback, useEffect, useState } from "react";
-import { apiRequest, Company, CompanyMember, CompanyRole } from "@/lib/api";
+import {
+  apiRequest,
+  Company,
+  CompanyInvitation,
+  CompanyMember,
+  CompanyRole,
+} from "@/lib/api";
 
 function messageFrom(error: unknown) {
   return error instanceof Error ? error.message : "Something went wrong.";
@@ -10,8 +16,11 @@ function messageFrom(error: unknown) {
 export default function TeamWorkspace({ companies }: { companies: Company[] }) {
   const [companyId, setCompanyId] = useState(companies[0]?.id ?? "");
   const [members, setMembers] = useState<CompanyMember[]>([]);
+  const [invitations, setInvitations] = useState<CompanyInvitation[]>([]);
   const [email, setEmail] = useState("");
   const [role, setRole] = useState<Exclude<CompanyRole, "owner">>("viewer");
+  const [inviteEmail, setInviteEmail] = useState("");
+  const [inviteRole, setInviteRole] = useState<Exclude<CompanyRole, "owner">>("viewer");
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -27,12 +36,18 @@ export default function TeamWorkspace({ companies }: { companies: Company[] }) {
   const loadMembers = useCallback(async () => {
     if (!companyId) {
       setMembers([]);
+      setInvitations([]);
       return;
     }
     setLoading(true);
     setError("");
     try {
-      setMembers(await apiRequest<CompanyMember[]>(`/companies/${companyId}/members`));
+      const [nextMembers, nextInvitations] = await Promise.all([
+        apiRequest<CompanyMember[]>(`/companies/${companyId}/members`),
+        apiRequest<CompanyInvitation[]>(`/companies/${companyId}/invitations`),
+      ]);
+      setMembers(nextMembers);
+      setInvitations(nextInvitations);
     } catch (cause) {
       setError(messageFrom(cause));
     } finally {
@@ -80,6 +95,43 @@ export default function TeamWorkspace({ companies }: { companies: Company[] }) {
     }
   }
 
+  async function sendInvitation(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!companyId) return;
+    setBusy(true);
+    setError("");
+    try {
+      await apiRequest<CompanyInvitation>(`/companies/${companyId}/invitations`, {
+        method: "POST",
+        body: JSON.stringify({ email: inviteEmail, role: inviteRole }),
+      });
+      setInviteEmail("");
+      await loadMembers();
+    } catch (cause) {
+      setError(messageFrom(cause));
+      await loadMembers();
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function revokeInvitation(invitationId: string) {
+    if (!companyId) return;
+    setBusy(true);
+    setError("");
+    try {
+      await apiRequest<CompanyInvitation>(
+        `/companies/${companyId}/invitations/${invitationId}/revoke`,
+        { method: "POST" },
+      );
+      await loadMembers();
+    } catch (cause) {
+      setError(messageFrom(cause));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return (
     <div>
       <div className="mb-6 flex flex-col justify-between gap-4 md:flex-row md:items-end">
@@ -87,8 +139,8 @@ export default function TeamWorkspace({ companies }: { companies: Company[] }) {
           <p className="text-xs font-semibold uppercase tracking-[0.15em] text-forest">Company team</p>
           <h1 className="mt-2 text-3xl font-semibold tracking-tight text-ink">Manage authorized members.</h1>
           <p className="mt-2 max-w-3xl text-sm leading-6 text-[#78857e]">
-            Add only existing BidPilot accounts. Membership is company-scoped; owners and admins
-            can manage access, while only owners can grant or remove admin roles.
+            Add existing BidPilot accounts or email an expiring invitation to a new teammate.
+            Membership is company-scoped; only owners can grant or remove admin roles.
           </p>
         </div>
         <select className={`${inputClass} md:w-64`} value={companyId} onChange={(event) => setCompanyId(event.target.value)} aria-label="Select company">
@@ -122,9 +174,10 @@ export default function TeamWorkspace({ companies }: { companies: Company[] }) {
             </div>
           </section>
 
-          <section className="rounded-xl border border-[#e8ede9] bg-white p-5 shadow-soft">
-            <h2 className="text-sm font-semibold text-ink">Add an existing account</h2>
-            <p className="mt-1 text-[10px] leading-5 text-[#87938c]">The person must register before you can grant company access.</p>
+          <section className="space-y-6 rounded-xl border border-[#e8ede9] bg-white p-5 shadow-soft">
+            <div>
+              <h2 className="text-sm font-semibold text-ink">Add an existing account</h2>
+              <p className="mt-1 text-[10px] leading-5 text-[#87938c]">The person must register before you can grant company access this way.</p>
             <form className="mt-4 space-y-3" onSubmit={(event) => void addMember(event)}>
               <input className={inputClass} type="email" required maxLength={320} value={email} onChange={(event) => setEmail(event.target.value)} placeholder="person@example.com" />
               <select className={inputClass} value={role} onChange={(event) => setRole(event.target.value as Exclude<CompanyRole, "owner">)}>
@@ -136,7 +189,40 @@ export default function TeamWorkspace({ companies }: { companies: Company[] }) {
                 {busy ? "Updating…" : "Add member"}
               </button>
             </form>
-            <p className="mt-4 text-[9px] leading-4 text-[#9aa49e]">Company owners cannot be removed through this screen. Transfer-of-ownership workflows are not enabled.</p>
+            </div>
+            <div className="border-t border-[#edf1ee] pt-5">
+              <h2 className="text-sm font-semibold text-ink">Invite a new teammate</h2>
+              <p className="mt-1 text-[10px] leading-5 text-[#87938c]">The invitation is emailed as a single-use link and expires automatically.</p>
+              <form className="mt-4 space-y-3" onSubmit={(event) => void sendInvitation(event)}>
+                <input className={inputClass} type="email" required maxLength={320} value={inviteEmail} onChange={(event) => setInviteEmail(event.target.value)} placeholder="new.person@example.com" />
+                <select className={inputClass} value={inviteRole} onChange={(event) => setInviteRole(event.target.value as Exclude<CompanyRole, "owner">)}>
+                  <option value="viewer">Viewer · read-only</option>
+                  <option value="editor">Editor · manage company information</option>
+                  <option value="admin">Admin · manage workspace and members</option>
+                </select>
+                <button className="w-full rounded-lg border border-[#bfd4c4] px-4 py-2.5 text-xs font-semibold text-forest disabled:opacity-50" disabled={busy}>
+                  {busy ? "Sending…" : "Send invitation"}
+                </button>
+              </form>
+            </div>
+            <div className="border-t border-[#edf1ee] pt-5">
+              <h2 className="text-sm font-semibold text-ink">Invitation history</h2>
+              <div className="mt-3 space-y-2">
+                {invitations.map((invitation) => (
+                  <div key={invitation.id} className="flex items-center justify-between gap-3 rounded-lg bg-[#f7f9f7] p-3">
+                    <div className="min-w-0">
+                      <p className="truncate text-xs font-medium text-ink">{invitation.email}</p>
+                      <p className="mt-1 text-[9px] text-[#87938c]">{invitation.role} · {invitation.status.replace(/_/g, " ")}</p>
+                    </div>
+                    {invitation.status === "pending" && (
+                      <button className="shrink-0 text-[9px] font-semibold text-[#9b5b47] hover:underline" onClick={() => void revokeInvitation(invitation.id)} disabled={busy}>Revoke</button>
+                    )}
+                  </div>
+                ))}
+                {!invitations.length && <p className="text-[10px] text-[#87938c]">No invitations yet.</p>}
+              </div>
+            </div>
+            <p className="text-[9px] leading-4 text-[#9aa49e]">Company owners cannot be removed through this screen. Transfer-of-ownership workflows are not enabled.</p>
           </section>
         </div>
       )}

@@ -45,10 +45,17 @@ from app.schemas.vault import (
 )
 from app.services.document_ingestion import (
     InvalidDocumentContent,
+    OCRProcessingError,
+    OCRUnavailable,
     UploadTooLarge,
     ValidatedUpload,
     extract_document_text,
     read_and_validate_upload,
+)
+from app.services.malware_scanner import (
+    MalwareDetected,
+    ScannerUnavailable,
+    scan_uploaded_content,
 )
 from app.services.storage import (
     StorageObjectNotFound,
@@ -408,11 +415,28 @@ def upload_document(
 ) -> DocumentRead:
     _require_company(db, company_id, user, write=True)
     validated = _read_upload(file)
+    try:
+        scan_uploaded_content(validated.content)
+    except MalwareDetected as exc:
+        raise HTTPException(HTTPStatus.UNPROCESSABLE_ENTITY, str(exc)) from exc
+    except ScannerUnavailable as exc:
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "The required malware scanning service is unavailable",
+        ) from exc
     sha256 = hashlib.sha256(validated.content).hexdigest()
     _check_duplicate(db, company_id, sha256)
     try:
-        extraction = extract_document_text(validated.filename, validated.content)
+        extraction = extract_document_text(
+            validated.filename,
+            validated.content,
+            get_settings(),
+        )
     except InvalidDocumentContent as exc:
+        raise HTTPException(HTTPStatus.UNPROCESSABLE_ENTITY, str(exc)) from exc
+    except OCRUnavailable as exc:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(exc)) from exc
+    except OCRProcessingError as exc:
         raise HTTPException(HTTPStatus.UNPROCESSABLE_ENTITY, str(exc)) from exc
     document_id = new_id()
     document = CompanyDocument(
@@ -467,6 +491,15 @@ def upload_document_version(
     if document is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Company document not found")
     validated = _read_upload(file)
+    try:
+        scan_uploaded_content(validated.content)
+    except MalwareDetected as exc:
+        raise HTTPException(HTTPStatus.UNPROCESSABLE_ENTITY, str(exc)) from exc
+    except ScannerUnavailable as exc:
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "The required malware scanning service is unavailable",
+        ) from exc
     if (
         PurePosixPath(validated.filename).suffix.lower()
         != PurePosixPath(document.filename).suffix.lower()
@@ -481,9 +514,17 @@ def upload_document_version(
         hashlib.sha256(validated.content).hexdigest(),
     )
     try:
-        extraction = extract_document_text(validated.filename, validated.content)
+        extraction = extract_document_text(
+            validated.filename,
+            validated.content,
+            get_settings(),
+        )
     except InvalidDocumentContent as exc:
         raise HTTPException(HTTPStatus.UNPROCESSABLE_ENTITY, str(exc)) from exc
+    except OCRUnavailable as exc:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(exc)) from exc
+    except OCRProcessingError as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
     _persist_uploaded_version(
         db=db,
         user=user,

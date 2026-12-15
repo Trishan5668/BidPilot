@@ -17,6 +17,7 @@ import {
   setAccessToken,
   Tender,
   TenderAnalysis,
+  TenderAIAnalysis,
   TenderDocument,
   TenderDocumentType,
   TenderRequirement,
@@ -98,6 +99,13 @@ export default function Home() {
   const [companies, setCompanies] = useState<Company[]>([]);
   const [loading, setLoading] = useState(false);
   const [notice, setNotice] = useState("");
+  const [invitationToken, setInvitationToken] = useState("");
+  const invitationAttempted = useRef("");
+
+  useEffect(() => {
+    const token = new URLSearchParams(window.location.hash.slice(1)).get("invitation");
+    if (token) setInvitationToken(token);
+  }, []);
 
   const loadWorkspace = useCallback(async () => {
     setLoading(true);
@@ -128,6 +136,22 @@ export default function Home() {
     })();
   }, [loadWorkspace]);
 
+  useEffect(() => {
+    if (!user || !invitationToken || invitationAttempted.current === invitationToken) return;
+    invitationAttempted.current = invitationToken;
+    void apiRequest<{ company_name: string }>("/invitations/accept", {
+      method: "POST",
+      body: JSON.stringify({ token: invitationToken }),
+    })
+      .then(async (accepted) => {
+        setInvitationToken("");
+        window.history.replaceState({}, "", window.location.pathname);
+        await loadWorkspace();
+        setNotice(`You joined ${accepted.company_name}.`);
+      })
+      .catch((error: unknown) => setNotice(messageFrom(error)));
+  }, [invitationToken, loadWorkspace, user]);
+
   async function signIn(token: string) {
     setAccessToken(token);
     await loadWorkspace();
@@ -145,6 +169,7 @@ export default function Home() {
       setCompanies([]);
       setSummary(emptySummary);
       setView("dashboard");
+      invitationAttempted.current = "";
     }
   }
 
@@ -1636,6 +1661,10 @@ function TenderWorkspace({ companies }: { companies: Company[] }) {
   const [requirements, setRequirements] = useState<TenderRequirement[]>([]);
   const [corrigenda, setCorrigenda] = useState<Corrigendum[]>([]);
   const [analysis, setAnalysis] = useState<TenderAnalysis | null>(null);
+  const [aiAnalysis, setAiAnalysis] = useState<TenderAIAnalysis | null>(null);
+  const [aiDocumentId, setAiDocumentId] = useState("");
+  const [aiExternalProcessingConfirmed, setAiExternalProcessingConfirmed] = useState(false);
+  const [aiBusy, setAiBusy] = useState(false);
   const [expandedDocumentId, setExpandedDocumentId] = useState("");
   const [extractedText, setExtractedText] = useState("");
   const [tenderReference, setTenderReference] = useState("");
@@ -1695,6 +1724,9 @@ function TenderWorkspace({ companies }: { companies: Company[] }) {
     setRequirements([]);
     setCorrigenda([]);
     setAnalysis(null);
+    setAiAnalysis(null);
+    setAiDocumentId("");
+    setAiExternalProcessingConfirmed(false);
     void loadTenders();
   }, [companyId, loadTenders]);
 
@@ -1734,6 +1766,13 @@ function TenderWorkspace({ companies }: { companies: Company[] }) {
           activeSelection.current.tenderId !== tenderId
         ) return;
         setDocuments(nextDocuments);
+        setAiDocumentId((current) =>
+          nextDocuments.some((document) => document.id === current)
+            ? current
+            : (nextDocuments.find((document) => document.character_count > 0)?.id ?? ""),
+        );
+        setAiAnalysis(null);
+        setAiExternalProcessingConfirmed(false);
         setRequirements(nextRequirements);
         setCorrigenda(nextCorrigenda);
         setAnalysis(nextAnalysis);
@@ -1843,7 +1882,10 @@ function TenderWorkspace({ companies }: { companies: Company[] }) {
     }
   }
 
-  async function addCandidate(candidate: TenderAnalysis["candidate_requirements"][number]) {
+  async function addCandidate(
+    candidate: TenderAnalysis["candidate_requirements"][number],
+    analysisMethod = analysis?.analysis_method ?? "local_keyword_scan_v1",
+  ) {
     if (!companyId || !selectedTender) return;
     setBusy(true);
     setError("");
@@ -1860,7 +1902,7 @@ function TenderWorkspace({ companies }: { companies: Company[] }) {
               quote: candidate.evidence_quote,
               locator: candidate.source_locator,
               page_number: candidate.page_number,
-              method: analysis?.analysis_method,
+              method: analysisMethod,
             },
           }),
         },
@@ -1870,6 +1912,31 @@ function TenderWorkspace({ companies }: { companies: Company[] }) {
       setError(messageFrom(cause));
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function runAIAnalysis() {
+    if (!companyId || !selectedTender || !aiDocumentId || !aiExternalProcessingConfirmed) return;
+    setAiBusy(true);
+    setError("");
+    setAiAnalysis(null);
+    try {
+      const result = await apiRequest<TenderAIAnalysis>(
+        `/companies/${companyId}/tenders/${selectedTender.id}/ai-analysis`,
+        {
+          method: "POST",
+          body: JSON.stringify({
+            tender_document_id: aiDocumentId,
+            confirm_external_processing: true,
+          }),
+        },
+      );
+      setAiAnalysis(result);
+    } catch (cause) {
+      setError(messageFrom(cause));
+    } finally {
+      setAiExternalProcessingConfirmed(false);
+      setAiBusy(false);
     }
   }
 
@@ -2191,6 +2258,98 @@ function TenderWorkspace({ companies }: { companies: Company[] }) {
                   </ul>
                 </section>
               )}
+
+              <section className="rounded-xl border border-[#e8ede9] bg-white p-5 shadow-soft md:p-6">
+                <div>
+                  <h2 className="text-sm font-semibold text-ink">Optional AI-assisted review</h2>
+                  <p className="mt-1 max-w-3xl text-[11px] leading-5 text-[#87938c]">
+                    The selected document text is sent to the AI endpoint configured by your
+                    operator. Use this only when external processing is authorized. AI suggestions
+                    are not legal or eligibility decisions; every quote is checked against the
+                    uploaded source and a person must review each candidate.
+                  </p>
+                </div>
+                <div className="mt-4 grid gap-3 md:grid-cols-[minmax(0,1fr)_auto] md:items-end">
+                  <label className="text-[10px] font-medium text-[#748178]">
+                    Current tender document
+                    <select
+                      className={`${inputClass} mt-1`}
+                      value={aiDocumentId}
+                      onChange={(event) => {
+                        setAiDocumentId(event.target.value);
+                        setAiAnalysis(null);
+                        setAiExternalProcessingConfirmed(false);
+                      }}
+                    >
+                      <option value="">Select a document with extracted text</option>
+                      {documents.filter((document) => document.character_count > 0).map((document) => (
+                        <option key={document.id} value={document.id}>
+                          {document.filename} · {document.extraction_status}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <button
+                    className="rounded-lg bg-forest px-4 py-2.5 text-xs font-semibold text-white disabled:opacity-50"
+                    onClick={() => void runAIAnalysis()}
+                    disabled={aiBusy || !aiDocumentId || !aiExternalProcessingConfirmed}
+                  >
+                    {aiBusy ? "Analyzing…" : "Run AI suggestions"}
+                  </button>
+                </div>
+                <label className="mt-3 flex items-start gap-2 text-[10px] leading-5 text-[#526158]">
+                  <input
+                    type="checkbox"
+                    checked={aiExternalProcessingConfirmed}
+                    onChange={(event) => {
+                      setAiExternalProcessingConfirmed(event.target.checked);
+                      if (event.target.checked) setAiAnalysis(null);
+                    }}
+                  />
+                  I authorize sending this document's extracted text to the configured AI provider
+                  for this one analysis request.
+                </label>
+                {aiAnalysis && (
+                  <div className="mt-5 border-t border-[#edf1ee] pt-4">
+                    <div className="flex flex-wrap justify-between gap-2">
+                      <h3 className="text-xs font-semibold text-ink">AI review candidates · {aiAnalysis.model_id}</h3>
+                      <span className="text-[10px] text-[#87938c]">
+                        {aiAnalysis.input_tokens + aiAnalysis.output_tokens} tokens
+                        {aiAnalysis.estimated_cost_microusd !== null
+                          ? ` · estimated $${(aiAnalysis.estimated_cost_microusd / 1_000_000).toFixed(6)}`
+                          : ""}
+                      </span>
+                    </div>
+                    {aiAnalysis.candidate_requirements.map((candidate, index) => (
+                      <div key={`${candidate.source_document_id}-${candidate.kind}-${index}`} className="mt-3 rounded-lg border border-[#edf1ee] p-3">
+                        <p className="text-[10px] font-semibold uppercase tracking-wide text-forest">
+                          {candidate.kind.replace(/_/g, " ")} · {candidate.source_filename}
+                          {candidate.page_number ? ` · page ${candidate.page_number}` : ""}
+                        </p>
+                        <p className="mt-1 text-xs text-[#526158]">{candidate.description}</p>
+                        <blockquote className="mt-2 border-l-2 border-[#bfd4c4] pl-3 text-[11px] leading-5 text-[#78857e]">
+                          {candidate.evidence_quote}
+                        </blockquote>
+                        <button
+                          className="mt-3 rounded-lg border border-[#dfe8e1] px-3 py-2 text-[10px] font-semibold text-forest disabled:opacity-50"
+                          disabled={busy}
+                          onClick={() => void addCandidate(candidate, "provider_ai_source_verified")}
+                        >
+                          Review and record requirement
+                        </button>
+                      </div>
+                    ))}
+                    {aiAnalysis.source_gaps.map((gap, index) => (
+                      <p key={`${index}-${gap}`} className="mt-2 text-[10px] text-[#80622d]">
+                        AI-identified gap to verify: {gap}
+                      </p>
+                    ))}
+                    {!aiAnalysis.candidate_requirements.length && (
+                      <p className="mt-3 text-xs text-[#87938c]">No source-backed candidates were returned.</p>
+                    )}
+                  </div>
+                )}
+              </section>
 
               <section className="rounded-xl border border-[#e8ede9] bg-white p-5 shadow-soft md:p-6">
                 <h2 className="text-sm font-semibold text-ink">Tender documents</h2>

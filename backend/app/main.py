@@ -15,6 +15,7 @@ from app.api.routes import (
     companies,
     documents,
     eligibility,
+    invitations,
     participation,
     products,
     tenders,
@@ -149,6 +150,7 @@ def readiness() -> dict[str, str]:
 
 app.include_router(auth.router, prefix="/api/v1")
 app.include_router(companies.router, prefix="/api/v1")
+app.include_router(invitations.router, prefix="/api/v1")
 app.include_router(vault.router, prefix="/api/v1")
 app.include_router(tenders.router, prefix="/api/v1")
 app.include_router(products.router, prefix="/api/v1")

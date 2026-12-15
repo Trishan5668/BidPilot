@@ -34,6 +34,17 @@ export type CompanyMember = {
   created_at: string;
 };
 
+export type CompanyInvitation = {
+  id: string;
+  company_id: string;
+  email: string;
+  role: Exclude<CompanyRole, "owner">;
+  status: "pending" | "delivery_failed" | "accepted" | "revoked" | "expired";
+  expires_at: string;
+  accepted_at: string | null;
+  created_at: string;
+};
+
 export type DashboardSummary = {
   company_count: number;
   document_count: number;
@@ -468,6 +479,17 @@ export type TenderAnalysis = {
   analysis_method: string;
   review_required: boolean;
   limitations: string[];
+};
+
+export type TenderAIAnalysis = {
+  model_id: string;
+  candidate_requirements: TenderAnalysis["candidate_requirements"];
+  source_gaps: string[];
+  input_tokens: number;
+  output_tokens: number;
+  estimated_cost_microusd: number | null;
+  human_review_required: true;
+  external_processing_confirmed: true;
 };
 
 export function setAccessToken(token: string | null) {

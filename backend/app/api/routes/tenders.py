@@ -1,6 +1,6 @@
 import hashlib
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from http import HTTPStatus
 from urllib.parse import quote
 
@@ -18,6 +18,7 @@ from app.db.models import (
     Company,
     CompanyRole,
     Corrigendum,
+    AIUsageRecord,
     Requirement,
     Tender,
     TenderDocument,
@@ -27,6 +28,8 @@ from app.db.models import (
 )
 from app.db.session import get_db
 from app.schemas.tenders import (
+    AIAnalysisRead,
+    AIAnalysisRequest,
     AnalysisCandidate,
     CorrigendumCreate,
     CorrigendumRead,
@@ -42,12 +45,25 @@ from app.schemas.tenders import (
     TenderStatus,
     TenderUpdate,
 )
+from app.services.tender_ai_analysis import (
+    AIAnalysisInvalidResponse,
+    AIAnalysisUnavailable,
+    analyze_tender_text,
+    estimate_cost_microusd,
+)
 from app.services.document_ingestion import (
     InvalidDocumentContent,
+    OCRProcessingError,
+    OCRUnavailable,
     UploadTooLarge,
     ValidatedUpload,
     extract_document_text,
     read_and_validate_upload,
+)
+from app.services.malware_scanner import (
+    MalwareDetected,
+    ScannerUnavailable,
+    scan_uploaded_content,
 )
 from app.services.storage import (
     StorageObjectNotFound,
@@ -293,6 +309,15 @@ def upload_tender_document(
     _require_company(db, company_id, user, write=True)
     tender = _get_tender(db, company_id, tender_id)
     upload = _read_tender_upload(file)
+    try:
+        scan_uploaded_content(upload.content)
+    except MalwareDetected as exc:
+        raise HTTPException(HTTPStatus.UNPROCESSABLE_ENTITY, str(exc)) from exc
+    except ScannerUnavailable as exc:
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "The required malware scanning service is unavailable",
+        ) from exc
     sha256 = hashlib.sha256(upload.content).hexdigest()
     if db.query(TenderDocument.id).filter_by(tender_id=tender.id, sha256=sha256).first():
         raise HTTPException(status.HTTP_409_CONFLICT, "This file already exists for this tender")
@@ -306,9 +331,17 @@ def upload_tender_document(
     document_id = new_id()
     storage_key = f"tenders/{company_id}/{tender.id}/documents/{document_id}"
     try:
-        extraction = extract_document_text(upload.filename, upload.content)
+        extraction = extract_document_text(
+            upload.filename,
+            upload.content,
+            get_settings(),
+        )
         get_storage().put_bytes(storage_key, upload.content, upload.content_type)
     except InvalidDocumentContent as exc:
+        raise HTTPException(HTTPStatus.UNPROCESSABLE_ENTITY, str(exc)) from exc
+    except OCRUnavailable as exc:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(exc)) from exc
+    except OCRProcessingError as exc:
         raise HTTPException(HTTPStatus.UNPROCESSABLE_ENTITY, str(exc)) from exc
     except StorageUnavailable as exc:
         raise HTTPException(
@@ -827,4 +860,204 @@ def analyze_tender(
             "The scan only uses text extracted from uploaded documents; scanned content may be incomplete.",
             "Tender data and corrigenda are entered by users; no live GeM import or source verification occurs.",
         ],
+    )
+
+
+@router.post(
+    "/companies/{company_id}/tenders/{tender_id}/ai-analysis",
+    response_model=AIAnalysisRead,
+)
+def analyze_tender_with_ai(
+    company_id: str,
+    tender_id: str,
+    payload: AIAnalysisRequest,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> AIAnalysisRead:
+    settings = get_settings()
+    if not settings.ai_enabled:
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "Provider-backed analysis is disabled by the operator",
+        )
+    tender = _get_tender(db, company_id, tender_id)
+    document = (
+        db.query(TenderDocument)
+        .filter_by(id=payload.tender_document_id, tender_id=tender.id)
+        .one_or_none()
+    )
+    if document is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Tender document not found")
+    latest_version = (
+        db.query(func.max(TenderDocument.version_number))
+        .filter_by(tender_id=tender.id, document_type=document.document_type)
+        .scalar()
+    )
+    if document.version_number != latest_version:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            "AI analysis only accepts the current document version",
+        )
+    if (
+        document.extraction_status not in {"READY", "PARTIAL_OCR_REQUIRED"}
+        or not document.extracted_text.strip()
+    ):
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "The selected document does not have usable extracted text",
+        )
+    if len(document.extracted_text) > settings.ai_max_input_characters:
+        raise HTTPException(
+            status.HTTP_413_CONTENT_TOO_LARGE,
+            "The selected document exceeds the configured AI input limit",
+        )
+
+    month_start = datetime.now(timezone.utc).replace(
+        day=1, hour=0, minute=0, second=0, microsecond=0
+    )
+    stale_before = datetime.now(timezone.utc) - timedelta(minutes=10)
+    db.query(AIUsageRecord).filter(
+        AIUsageRecord.company_id == company_id,
+        AIUsageRecord.task_type == "tender_analysis_reservation",
+        AIUsageRecord.created_at < stale_before,
+    ).update(
+        {"task_type": "tender_analysis_failed"},
+        synchronize_session=False,
+    )
+    db.query(Company.id).filter_by(id=company_id).with_for_update().one()
+    used_tokens = (
+        db.query(
+            func.coalesce(
+                func.sum(AIUsageRecord.input_tokens + AIUsageRecord.output_tokens),
+                0,
+            )
+        )
+        .filter(
+            AIUsageRecord.company_id == company_id,
+            AIUsageRecord.task_type.in_(
+                {
+                    "tender_analysis",
+                    "tender_analysis_failed",
+                    "tender_analysis_reservation",
+                }
+            ),
+            AIUsageRecord.created_at >= month_start,
+        )
+        .scalar()
+        or 0
+    )
+    reserved_tokens = (
+        len(document.extracted_text.encode("utf-8"))
+        + 4_096
+        + settings.ai_max_output_tokens
+    )
+    if used_tokens + reserved_tokens > settings.ai_monthly_token_limit:
+        db.rollback()
+        raise HTTPException(
+            status.HTTP_429_TOO_MANY_REQUESTS,
+            "The company's configured monthly AI token budget is exhausted",
+        )
+
+    reservation = AIUsageRecord(
+        id=new_id(),
+        company_id=company_id,
+        provider_id=None,
+        model_id=settings.ai_model,
+        task_type="tender_analysis_reservation",
+        input_tokens=reserved_tokens,
+        output_tokens=0,
+        estimated_cost_microusd=None,
+        request_id=new_id(),
+    )
+    db.add(reservation)
+    db.commit()
+    try:
+        result = analyze_tender_text(
+            text=document.extracted_text,
+            filename=document.filename,
+            settings=settings,
+        )
+        candidates: list[AnalysisCandidate] = []
+        for candidate in result.output.candidate_requirements:
+            start = document.extracted_text.find(candidate.evidence_quote)
+            if start < 0:
+                raise AIAnalysisInvalidResponse(
+                    "The AI provider returned a quote that is not present in the source"
+                )
+            end = start + len(candidate.evidence_quote)
+            source = next(
+                (
+                    item
+                    for item in document.source_map
+                    if isinstance(item.get("start"), int)
+                    and isinstance(item.get("end"), int)
+                    and item["start"] <= start
+                    and end <= item["end"]
+                ),
+                None,
+            )
+            if source is None:
+                raise AIAnalysisInvalidResponse(
+                    "The AI provider returned a quote without a verifiable source locator"
+                )
+            candidates.append(
+                AnalysisCandidate(
+                    kind=candidate.kind,
+                    description=candidate.description,
+                    source_document_id=document.id,
+                    source_filename=document.filename,
+                    source_locator=source.get("locator"),
+                    page_number=source.get("page_number"),
+                    evidence_quote=candidate.evidence_quote,
+                )
+            )
+    except AIAnalysisUnavailable as exc:
+        reservation.task_type = "tender_analysis_failed"
+        db.commit()
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "The configured AI provider is unavailable",
+        ) from exc
+    except AIAnalysisInvalidResponse as exc:
+        reservation.task_type = "tender_analysis_failed"
+        db.commit()
+        raise HTTPException(
+            status.HTTP_502_BAD_GATEWAY,
+            str(exc),
+        ) from exc
+
+    cost = estimate_cost_microusd(
+        input_tokens=result.input_tokens,
+        output_tokens=result.output_tokens,
+        input_price_per_million=settings.ai_input_price_microusd_per_million,
+        output_price_per_million=settings.ai_output_price_microusd_per_million,
+    )
+    reservation.task_type = "tender_analysis"
+    reservation.input_tokens = result.input_tokens
+    reservation.output_tokens = result.output_tokens
+    reservation.estimated_cost_microusd = cost
+    db.add(
+        AuditLog(
+            user_id=user.id,
+            company_id=company_id,
+            action="tender.ai_analysis_completed",
+            resource_type="tender_document",
+            resource_id=document.id,
+            details={
+                "model_id": settings.ai_model,
+                "candidate_count": len(candidates),
+                "input_tokens": result.input_tokens,
+                "output_tokens": result.output_tokens,
+                "estimated_cost_microusd": cost,
+            },
+        )
+    )
+    db.commit()
+    return AIAnalysisRead(
+        model_id=settings.ai_model,
+        candidate_requirements=candidates,
+        source_gaps=result.output.source_gaps,
+        input_tokens=result.input_tokens,
+        output_tokens=result.output_tokens,
+        estimated_cost_microusd=cost,
     )
