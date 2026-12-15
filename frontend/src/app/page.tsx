@@ -26,6 +26,10 @@ import {
 } from "@/lib/api";
 import EligibilityWorkspace from "@/components/EligibilityWorkspace";
 import ProductsWorkspace from "@/components/ProductsWorkspace";
+import DocumentsWorkspace from "@/components/DocumentsWorkspace";
+import AgentWorkspace from "@/components/AgentWorkspace";
+import TeamWorkspace from "@/components/TeamWorkspace";
+import ParticipationWorkspace from "@/components/ParticipationWorkspace";
 
 type View =
   | "dashboard"
@@ -34,19 +38,24 @@ type View =
   | "tenders"
   | "eligibility"
   | "products"
+  | "documents"
+  | "agent"
+  | "team"
+  | "participation"
   | "planned";
 
 const navigation: { label: string; view: View; icon: string }[] = [
   { label: "Dashboard", view: "dashboard", icon: "◫" },
   { label: "Clients", view: "clients", icon: "▦" },
+  { label: "Company Team", view: "team", icon: "♧" },
   { label: "Company Vault", view: "vault", icon: "▤" },
   { label: "Tender Intelligence", view: "tenders", icon: "⌕" },
   { label: "Eligibility Reports", view: "eligibility", icon: "✓" },
   { label: "Product Catalogue", view: "products", icon: "◇" },
-  { label: "Document Centre", view: "planned", icon: "▧" },
-  { label: "Automation Centre", view: "planned", icon: "⟳" },
+  { label: "Documents & Approvals", view: "documents", icon: "▧" },
+  { label: "Local Agent", view: "agent", icon: "⟳" },
   { label: "Approval Centre", view: "planned", icon: "◎" },
-  { label: "Participation History", view: "planned", icon: "≡" },
+  { label: "Guided Participation", view: "participation", icon: "≡" },
   { label: "AI Usage & Cost", view: "planned", icon: "⌁" },
   { label: "Settings", view: "planned", icon: "⚙" },
 ];
@@ -142,6 +151,13 @@ export default function Home() {
   if (!authReady) return <LoadingScreen />;
   if (!user) return <AuthScreen onAuthenticated={signIn} initialNotice={notice} />;
 
+  const pageTitle =
+    view === "dashboard"
+      ? "Overview"
+      : view === "planned"
+        ? "Workspace"
+        : navigation.find((item) => item.view === view)?.label ?? "Workspace";
+
   return (
     <main className="min-h-screen bg-canvas">
       <aside className="fixed inset-y-0 left-0 z-10 hidden w-[252px] flex-col border-r border-[#e7ece8] bg-white px-5 py-6 lg:flex">
@@ -187,7 +203,7 @@ export default function Home() {
           })}
         </nav>
         <div className="mt-auto rounded-xl bg-[#f5f8f5] p-4">
-          <p className="text-xs font-semibold text-ink">Milestone 4</p>
+          <p className="text-xs font-semibold text-ink">Guided workflow</p>
           <p className="mt-1 text-[11px] leading-5 text-[#78857e]">
             Product evidence and deterministic eligibility checks are tracked here for review.
           </p>
@@ -198,19 +214,7 @@ export default function Home() {
         <header className="sticky top-0 z-[5] flex h-[72px] items-center justify-between border-b border-[#e7ece8] bg-white/95 px-5 backdrop-blur md:px-9">
           <div className="min-w-0">
             <p className="truncate text-sm font-semibold text-ink">
-              {view === "dashboard"
-                ? "Overview"
-                : view === "clients"
-                  ? "Clients"
-                  : view === "vault"
-                    ? "Company Vault"
-                    : view === "tenders"
-                      ? "Tender Intelligence"
-                      : view === "eligibility"
-                        ? "Eligibility Reports"
-                        : view === "products"
-                          ? "Product Catalogue"
-                          : "Workspace"}
+              {pageTitle}
             </p>
             <p className="mt-0.5 text-[11px] text-[#87938c]">
               Bid preparation, grounded in verified information
@@ -247,6 +251,10 @@ export default function Home() {
           {view === "tenders" && <TenderWorkspace companies={companies} />}
           {view === "eligibility" && <EligibilityWorkspace companies={companies} />}
           {view === "products" && <ProductsWorkspace companies={companies} />}
+          {view === "documents" && <DocumentsWorkspace companies={companies} />}
+          {view === "agent" && <AgentWorkspace companies={companies} />}
+          {view === "team" && <TeamWorkspace companies={companies} />}
+          {view === "participation" && <ParticipationWorkspace companies={companies} />}
           {view === "planned" && <PlannedView />}
         </div>
       </section>
@@ -570,7 +578,10 @@ function Dashboard({
             <StatusRow label="Persistent data model" status="Ready" ready />
             <StatusRow label="Company document vault" status="Available" ready />
             <StatusRow label="Tender intelligence" status="Available" ready />
-            <StatusRow label="Guided participation" status="Planned" />
+            <StatusRow label="Eligibility and product review" status="Available" ready />
+            <StatusRow label="Document drafts and approvals" status="Available" ready />
+            <StatusRow label="Local agent connectivity" status="Limited" ready />
+            <StatusRow label="Guided participation" status="Available" ready />
           </div>
           <p className="mt-5 border-t border-[#eef1ef] pt-4 text-[11px] leading-5 text-[#87938c]">
             No live portal actions, AI calls, or paid services are performed by this release.

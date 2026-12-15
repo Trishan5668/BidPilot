@@ -1,6 +1,6 @@
 # BidPilot AI
 
-BidPilot AI is a desktop-first workspace for managing client companies, company evidence, and tender intelligence. The current implementation includes the **Milestone 1 foundation**, **Milestone 2 Company Intelligence Vault**, core **Milestone 3 Tender Intelligence**, and **Milestone 4 Eligibility and Products**. Users can manage products with linked company evidence, configure deterministic tender requirement rules, compare current reviewed evidence, and retain timestamped readiness reports for human review. Tender intake remains manual; the app does not connect to GeM or an AI provider. OCR and malware scanning are not implemented.
+BidPilot AI is a desktop-first workspace for managing client companies, company evidence, tender intelligence, bid-document drafts, and human-led participation. The implementation covers the **Milestone 1 foundation** through **Milestone 7 Guided Participation**. Users can manage products with linked company evidence, configure deterministic tender requirement rules, compare current reviewed evidence, generate source-grounded DOCX drafts, request independent approvals, and coordinate human-controlled bid preparation. Tender intake remains manual; the app does not connect to an AI provider or perform portal actions. OCR and malware scanning are not implemented.
 
 ## Architecture
 
@@ -53,11 +53,11 @@ Start the frontend in a second terminal from `frontend/`:
 npm run dev
 ```
 
-Open the frontend at `http://localhost:3000`. The API listens at `http://localhost:8000`; its OpenAPI page is at `/docs`. Create an account in the UI, add a client company, then use Company Vault, Tender Intelligence, Product Catalogue, and Eligibility Reports to manage evidence and user-entered tender records.
+Open the frontend at `http://localhost:3000`. The API listens at `http://localhost:8000`; its OpenAPI page is at `/docs`. Create an account in the UI, add a client company, then use Company Team, Company Vault, Tender Intelligence, Product Catalogue, Eligibility Reports, Documents & Approvals, Local Agent, and Guided Participation.
 
 ## Running the local agent
 
-The local computer agent is **not implemented** in this milestone. No GeM sign-in, portal session, browser automation, CAPTCHA/OTP handling, or bid submission is performed.
+The optional local agent can connect outbound over WSS and open an HTTPS `gem.gov.in` source URL only after a person confirms locally. From `backend/`, run `python -m app.local_agent` in the configured Python environment, then enter the service WebSocket URL and one-time device token. The agent does not read page content, use portal credentials or cookies, fill forms, handle CAPTCHA/OTP, or submit bids. Never treat its narrow source-opening action as a live GeM integration.
 
 ## Desktop build
 
@@ -75,4 +75,4 @@ See [TESTING.md](./TESTING.md) for commands and current coverage. The backend te
 
 ## Current scope
 
-Live GeM import, AI-based analysis, OCR, malware scanning, document generation, approvals, local-agent communication, and bid participation are pending. Eligibility reports are deterministic decision support only, not legal decisions or bid approvals. See [IMPLEMENTATION_STATUS.md](./IMPLEMENTATION_STATUS.md) for the current boundaries.
+Live GeM import, AI-based analysis, OCR, and malware scanning are not implemented. Document approval and participation readiness are internal workflow checkpoints, not legal determinations; final portal entry, declarations, payment, submission, and confirmation remain human actions. See [IMPLEMENTATION_STATUS.md](./IMPLEMENTATION_STATUS.md) for current boundaries and deployment requirements.

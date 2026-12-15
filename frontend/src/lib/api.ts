@@ -23,6 +23,17 @@ export type Company = {
   created_at: string;
 };
 
+export type CompanyRole = "owner" | "admin" | "editor" | "viewer";
+
+export type CompanyMember = {
+  id: string;
+  user_id: string;
+  email: string;
+  full_name: string;
+  role: CompanyRole;
+  created_at: string;
+};
+
 export type DashboardSummary = {
   company_count: number;
   document_count: number;
@@ -289,6 +300,135 @@ export type EligibilityCheck = {
     status_explanation: string;
   };
   created_by: string;
+  created_at: string;
+};
+
+export type DraftSectionInput = {
+  heading: string;
+  body: string;
+  source_fact_ids: string[];
+  source_document_ids: string[];
+};
+
+export type GeneratedDocument = {
+  id: string;
+  company_id: string;
+  tender_id: string | null;
+  title: string;
+  document_kind: string;
+  status: "draft" | "pending_approval" | "approved" | "rejected" | string;
+  current_version: number;
+  content_hash: string;
+  sections: {
+    heading: string;
+    body: string;
+    sources: {
+      source_type: "fact" | "document";
+      id: string;
+      label: string;
+      [key: string]: unknown;
+    }[];
+  }[];
+  source_snapshot: Record<string, unknown>[];
+  created_by: string;
+  reviewed_by: string | null;
+  reviewed_at: string | null;
+  review_note: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
+export type GeneratedDocumentVersion = {
+  id: string;
+  generated_document_id: string;
+  version_number: number;
+  content_hash: string;
+  sections: GeneratedDocument["sections"];
+  source_snapshot: Record<string, unknown>[];
+  created_by: string;
+  created_at: string;
+};
+
+export type DocumentApproval = {
+  id: string;
+  company_id: string;
+  requested_by: string;
+  status: "pending" | "approved" | "rejected";
+  payload: {
+    kind: "generated_document";
+    document_id: string;
+    version: number;
+  };
+  reviewed_by: string | null;
+  reviewed_at: string | null;
+  review_note: string | null;
+  created_at: string;
+};
+
+export type AgentDevice = {
+  id: string;
+  name: string;
+  revoked_at: string | null;
+  last_seen_at: string | null;
+  created_at: string;
+};
+
+export type AgentDeviceRegistered = AgentDevice & {
+  access_token: string;
+};
+
+export type AgentJob = {
+  id: string;
+  company_id: string;
+  kind: string;
+  status: string;
+  checkpoint: Record<string, unknown>;
+  payload: Record<string, unknown>;
+  result: Record<string, unknown> | null;
+  device_id: string | null;
+  created_by: string;
+  created_at: string;
+  updated_at: string;
+  completed_at: string | null;
+};
+
+export type ParticipationChecklist = {
+  legal_compliance_confirmed: boolean;
+  eligibility_reviewed: boolean;
+  documents_reviewed: boolean;
+  commercial_terms_reviewed: boolean;
+};
+
+export type Participation = {
+  id: string;
+  company_id: string;
+  tender_id: string;
+  status:
+    | "draft"
+    | "preparing"
+    | "awaiting_human_review"
+    | "ready_for_submission"
+    | "recorded_as_submitted"
+    | "withdrawn";
+  eligibility_check_id: string | null;
+  generated_document_id: string | null;
+  checklist: ParticipationChecklist;
+  created_by: string | null;
+  reviewed_by: string | null;
+  reviewed_at: string | null;
+  review_note: string | null;
+  external_reference: string | null;
+  submitted_at: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
+export type ParticipationEvent = {
+  id: string;
+  participation_id: string;
+  actor_id: string | null;
+  action: string;
+  details: Record<string, unknown>;
   created_at: string;
 };
 

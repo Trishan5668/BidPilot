@@ -84,7 +84,7 @@ def compare_values(
     return None
 
 
-def _document_is_current(document: CompanyDocument, today: date) -> bool:
+def is_current_document(document: CompanyDocument, today: date) -> bool:
     return (
         document.status == "verified"
         and document.archived_at is None
@@ -92,7 +92,7 @@ def _document_is_current(document: CompanyDocument, today: date) -> bool:
     )
 
 
-def _fact_is_current(
+def is_current_verified_fact(
     db: Session,
     fact: VerifiedFact,
     company_id: str,
@@ -108,7 +108,7 @@ def _fact_is_current(
     if (
         document is None
         or document.company_id != company_id
-        or not _document_is_current(document, today)
+        or not is_current_document(document, today)
         or not fact.source_version_id
     ):
         return False
@@ -140,7 +140,7 @@ def _product_source_ids(
     return [
         document.id
         for document in linked
-        if _document_is_current(document, today)
+        if is_current_document(document, today)
     ]
 
 
@@ -175,7 +175,7 @@ def evaluate_rule(
         current = [
             document
             for document in active_documents
-            if _document_is_current(document, today)
+            if is_current_document(document, today)
         ]
         if current:
             return {
@@ -246,7 +246,11 @@ def evaluate_rule(
             .order_by(VerifiedFact.created_at.desc())
             .all()
         )
-        current = [fact for fact in facts if _fact_is_current(db, fact, company_id, today)]
+        current = [
+            fact
+            for fact in facts
+            if is_current_verified_fact(db, fact, company_id, today)
+        ]
         comparisons: list[dict[str, Any]] = []
         outcomes: list[bool | None] = []
         for fact in current:

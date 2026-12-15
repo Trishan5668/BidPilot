@@ -2,7 +2,7 @@
 
 ## Current implementation boundary
 
-Milestone 1 implements the desktop-ready UI, authenticated REST API, company workspaces, and database foundation. Milestone 2 adds the Company Intelligence Vault. Milestone 3 adds company-scoped tender records, secure tender document storage and extraction, locally generated keyword candidates, manually confirmed requirements, and corrigendum history. Milestone 4 adds a tenant-scoped product catalogue, human-reviewed evidence, deterministic eligibility rules, product comparisons, and saved readiness reports. Document generation and participation remain unimplemented.
+Milestone 1 implements the desktop-ready UI, authenticated REST API, company workspaces, and database foundation. Milestone 2 adds the Company Intelligence Vault. Milestone 3 adds company-scoped tender records, secure tender document storage and extraction, locally generated keyword candidates, manually confirmed requirements, and corrigendum history. Milestone 4 adds a tenant-scoped product catalogue, human-reviewed evidence, deterministic eligibility rules, product comparisons, and saved readiness reports. Milestones 5–7 add evidence-grounded draft generation and approvals, a narrowly allow-listed outbound local agent, and a human-led participation workflow. No milestone automates legal declarations or final portal submission.
 
 ## Components and data flow
 
@@ -18,6 +18,8 @@ PostgreSQL (hosted) or SQLite (local development and tests)
        |
        +--> private S3-compatible object store (production)
        +--> private local filesystem (development/tests only)
+
+User-controlled local agent -- outbound authenticated WSS --> FastAPI task channel
 ```
 
 - `frontend/src/app/` contains the user interface. The Next.js app is statically exported for packaging; browser development uses the same UI.
@@ -57,13 +59,19 @@ Tender requirements can be marked mandatory or optional and configured with dete
 
 The rules run locally in the API without AI or external portal calls. The schema migration refuses to invent authorship for existing eligibility reports and rejects duplicate product-source links before enforcing uniqueness.
 
+## Document generation and approvals
+
+The API renders a deterministic DOCX from user-authored sections and current human-verified Vault facts or documents. Drafts are visibly marked for human review, their source snapshot and file hash are retained in immutable version records, and downloads are tenant-scoped. Internal approval requires an authorized member other than the requester; it is an internal workflow decision, not a legal determination. No model or external service generates content.
+
 ## AI gateway
 
 AI provider/model/usage tables are placeholders for later work. No provider adapter, credential management, AI call, cost calculation, quota enforcement, or fallback behavior is implemented. No supplied model catalog or price is treated as verified live configuration.
 
 ## Local agent and guided participation
 
-There is no local browser agent, WebSocket endpoint, device credential flow, live GeM integration, or portal automation. Any future implementation must connect outbound, enforce explicit allow-listed actions, pause at human-authentication/legal/financial controls, and leave final submission under human control. Browser portal cookies and credentials must never be sent to the frontend or remote service.
+The local Python agent authenticates with a one-time device token whose hash is stored server-side. It connects outbound over WSS, receives company-scoped queued work, reports checkpoints and results, and supports cancellation/recovery. The only allowed action is opening an HTTPS URL on `gem.gov.in` after a second, interactive local confirmation. It does not read page content, use Playwright, receive portal credentials/cookies, fill forms, or submit bids. No live portal API or GeM import is implemented.
+
+Guided participation links a tender, a current eligibility report that is not `NOT_READY`, and an independently approved document. Humans must affirm every preparation checklist item, an independent owner/admin reviews readiness, and event/audit history is retained. The final state is recorded only when a user attests that they submitted externally and enters the reference. The API does not perform that submission.
 
 ## Observability and errors
 
