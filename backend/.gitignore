@@ -6,3 +6,5 @@ __pycache__/
 *.py[cod]
 *.db
 *.sqlite3
+private_storage/
+test_private_storage/

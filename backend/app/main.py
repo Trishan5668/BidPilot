@@ -9,7 +9,7 @@ from fastapi.responses import JSONResponse
 from slowapi.errors import RateLimitExceeded
 from sqlalchemy import text
 
-from app.api.routes import auth, companies
+from app.api.routes import auth, companies, vault
 from app.core.config import get_settings
 from app.core.logging import configure_logging
 from app.db.session import engine
@@ -30,7 +30,7 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.frontend_origins,
     allow_credentials=True,
-    allow_methods=["GET", "POST", "PATCH", "OPTIONS"],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["Authorization", "Content-Type", "X-Requested-With"],
 )
 app.state.limiter = auth.limiter
@@ -72,7 +72,10 @@ async def http_exception_handler(request: Request, exc: HTTPException) -> JSONRe
         403: "FORBIDDEN",
         404: "NOT_FOUND",
         409: "CONFLICT",
+        413: "PAYLOAD_TOO_LARGE",
         429: "RATE_LIMITED",
+        422: "VALIDATION_ERROR",
+        503: "SERVICE_UNAVAILABLE",
     }
     return JSONResponse(
         status_code=exc.status_code,
@@ -136,3 +139,4 @@ def readiness() -> dict[str, str]:
 
 app.include_router(auth.router, prefix="/api/v1")
 app.include_router(companies.router, prefix="/api/v1")
+app.include_router(vault.router, prefix="/api/v1")

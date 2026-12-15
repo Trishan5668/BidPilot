@@ -2,7 +2,7 @@
 
 ## Current implementation boundary
 
-The repository is a new starter. The first milestone implements the desktop-ready UI, authenticated REST API, company workspaces, database foundation, and a single Alembic baseline migration. The remaining entities are schema foundations only; their workflows are not represented as working features.
+The first milestone implements the desktop-ready UI, authenticated REST API, company workspaces, and database foundation. Milestone 2 adds the Company Intelligence Vault: private file storage adapters, supported document validation and text extraction, source maps, reviewable facts, version history, expiry, configurable requirements, and completeness reporting. Tender, eligibility, generation, and participation entities remain schema foundations only.
 
 ## Components and data flow
 
@@ -15,6 +15,9 @@ FastAPI API (backend/app)
        | SQLAlchemy / Alembic
        v
 PostgreSQL (hosted) or SQLite (local development and tests)
+       |
+       +--> private S3-compatible object store (production)
+       +--> private local filesystem (development/tests only)
 ```
 
 - `frontend/src/app/` contains the user interface. The Next.js app is statically exported for packaging; browser development uses the same UI.
@@ -32,9 +35,13 @@ Company membership roles are `owner`, `admin`, `editor`, and `viewer`. The compa
 
 Production deployment must terminate HTTPS at the hosting edge, use a unique secret key, set exact allowed frontend origins, and use a managed PostgreSQL database. The example local configuration is not production-ready.
 
-## Database and object storage
+## Company Intelligence Vault
 
-SQLite is intended only for local development and tests. PostgreSQL is the shared/hosted target. Schema entities for documents keep company scope and private storage keys, but private S3-compatible storage, signed URLs, uploads, malware scanning, file validation, retention, backups, and recovery procedures have not been implemented.
+Vault routes verify company membership for each operation and restrict writes to owner/admin/editor roles. Uploads are size-limited, filename-sanitized, content-checked, and extracted locally for PDF, DOCX, and XLSX. Images and image-only pages are marked OCR-required; the API does not claim that OCR or AI extraction occurred. Source quotes and pages are checked against extracted text. Facts remain unverified until explicitly reviewed, and a document version change invalidates prior human verification. Revisions retain source-version references.
+
+Development/tests use atomic writes to a private local directory. Production configuration rejects local storage and requires an S3-compatible bucket and explicit credentials. Keep the bucket private and configure its access policy, encryption, lifecycle, backups, and recovery outside this application; no bucket, credentials, scanning service, or backup system is provisioned here. The service does not provide malware scanning or signed URLs.
+
+SQLite is intended only for local development and tests. PostgreSQL is the shared/hosted target. Alembic migrations manage document, extraction, version, fact revision, and requirement tables.
 
 ## AI gateway
 
@@ -46,4 +53,4 @@ There is no local browser agent, WebSocket endpoint, device credential flow, GeM
 
 ## Observability and errors
 
-The API assigns a request ID, returns a consistent error envelope, logs structured JSON without request bodies or secret values, and exposes liveness/readiness checks. Persistent audit rows are written for account and company creation/update/archive. Additional audit coverage is required before document, tender, or participation workflows are enabled.
+The API assigns a request ID, returns a consistent error envelope, logs structured JSON without request bodies or secret values, and exposes liveness/readiness checks. Persistent audit rows cover account/company changes and vault uploads, reviews, archives, fact revisions, and requirement changes. Broader audit coverage is still required for future tender and participation workflows.

@@ -1,6 +1,6 @@
 # BidPilot AI
 
-BidPilot AI is a desktop-first workspace for managing client companies and, in later milestones, GeM tender intelligence and guided bid preparation. The current implementation is **Milestone 1: foundation**. It provides account authentication, company management, a real-data dashboard, a FastAPI service, and a persistent relational data model. It does not yet connect to GeM, an AI provider, object storage, or a local browser agent.
+BidPilot AI is a desktop-first workspace for managing client companies and, in later milestones, GeM tender intelligence and guided bid preparation. The current implementation includes the **Milestone 1 foundation** and the **core Milestone 2 Company Intelligence Vault**. Users can upload supported company documents, review extracted text, record source-backed facts, and manage document verification, versions, expiry, and completeness. It does not connect to GeM or an AI provider; OCR and malware scanning are not implemented.
 
 ## Architecture
 
@@ -8,6 +8,7 @@ BidPilot AI is a desktop-first workspace for managing client companies and, in l
 - `src-tauri/`: Tauri desktop shell configuration.
 - `backend/`: FastAPI service, SQLAlchemy models, Alembic migrations, and tests.
 - PostgreSQL is the intended hosted database; SQLite is supported for local development and tests.
+- Local document storage is for development only. Production requires configured private S3-compatible storage; no cloud bucket or credentials are provisioned by this repository.
 
 See [ARCHITECTURE.md](./ARCHITECTURE.md) for boundaries and security decisions.
 
@@ -52,7 +53,7 @@ Start the frontend in a second terminal from `frontend/`:
 npm run dev
 ```
 
-Open the frontend at `http://localhost:3000`. The API listens at `http://localhost:8000`; its OpenAPI page is at `/docs`. Create an account in the UI and add a client company to see live dashboard counts.
+Open the frontend at `http://localhost:3000`. The API listens at `http://localhost:8000`; its OpenAPI page is at `/docs`. Create an account in the UI, add a client company, then use Company Vault to upload supported files and review the extracted text and evidence.
 
 ## Running the local agent
 
@@ -74,4 +75,4 @@ See [TESTING.md](./TESTING.md) for commands and current coverage. The backend te
 
 ## Current scope
 
-Milestone 1 is the only implemented milestone. Tender discovery and analysis, document upload/storage, AI integrations, eligibility, document generation, approvals, audit UI, local-agent communication, and bid participation are explicitly pending; see [IMPLEMENTATION_STATUS.md](./IMPLEMENTATION_STATUS.md).
+Tender discovery and analysis, AI-based fact extraction, OCR, malware scanning, eligibility, document generation, approvals, local-agent communication, and bid participation are pending; see [IMPLEMENTATION_STATUS.md](./IMPLEMENTATION_STATUS.md) for the current boundaries.

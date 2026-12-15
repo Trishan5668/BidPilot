@@ -8,6 +8,7 @@ Run backend checks from `backend/`:
 pip install -r requirements.txt
 pytest
 alembic upgrade head
+alembic check
 ```
 
 Run frontend checks from `frontend/`:
@@ -26,16 +27,15 @@ npm run tauri:build
 
 ## Coverage
 
-Milestone 1 tests cover registration/login, password policy, authenticated access, company CRUD and role enforcement, tenant isolation, dashboard counts, refresh-token rotation, logout revocation, and structured validation errors.
+Backend tests cover registration/login, password policy, authenticated access, company CRUD and role enforcement, tenant isolation, dashboard counts, refresh-token rotation, logout revocation, and structured validation errors. Vault tests cover upload validation and size limits, PDF/DOCX/XLSX extraction and source maps, OCR-required signaling, duplicate detection, document version/download behavior, fact evidence and human review revisions, expiry/completeness, archiving, and cross-company access control.
 
 The UI currently has no separate component-test runner. Its production build and TypeScript check validate compilation and static export; API behavior is exercised with FastAPI's in-process test client and an isolated SQLite database.
 
 ## Actual results
 
-- `python -m pytest`: **5 passed**.
+- `python -m pytest`: **13 passed**.
 - `python -m compileall -q app migrations tests`: passed.
-- `alembic upgrade head`: applied baseline migration to local SQLite.
-- `alembic check`: no schema drift detected.
+- Alembic baseline and all three vault migrations applied to a temporary SQLite database; `alembic check` found no schema drift.
 - `npm run typecheck`: passed.
 - `npm run build`: passed; Next.js generated a static production export.
 - `npm audit`: **0 vulnerabilities**.
@@ -45,5 +45,5 @@ The UI currently has no separate component-test runner. Its production build and
 ## Known limitations
 
 - No integration test runs against hosted PostgreSQL or a remote API.
-- No file upload, document-processing, AI, tender, local-agent, or participation workflow exists to test.
+- OCR, malware scanning, AI-based fact extraction, tender, local-agent, and participation workflows do not exist to test.
 - Tauri packaging depends on Windows prerequisites not verified by the web production build.

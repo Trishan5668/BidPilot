@@ -146,7 +146,10 @@ def dashboard_summary(
     )
     document_count = (
         db.query(func.count(CompanyDocument.id))
-        .filter(CompanyDocument.company_id.in_(company_ids))
+        .filter(
+            CompanyDocument.company_id.in_(company_ids),
+            CompanyDocument.archived_at.is_(None),
+        )
         .scalar()
     )
     pending_documents = (
@@ -154,6 +157,7 @@ def dashboard_summary(
         .filter(
             CompanyDocument.company_id.in_(company_ids),
             CompanyDocument.status == "pending_verification",
+            CompanyDocument.archived_at.is_(None),
         )
         .scalar()
     )

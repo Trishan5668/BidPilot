@@ -1,10 +1,11 @@
 import enum
 import uuid
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from typing import Any
 
 from sqlalchemy import (
     Boolean,
+    Date,
     DateTime,
     Enum,
     ForeignKey,
@@ -33,6 +34,15 @@ class CompanyRole(str, enum.Enum):
     admin = "admin"
     editor = "editor"
     viewer = "viewer"
+
+
+class FactStatus(str, enum.Enum):
+    unverified = "UNVERIFIED"
+    ai_extracted = "AI_EXTRACTED"
+    human_verified = "HUMAN_VERIFIED"
+    expired = "EXPIRED"
+    disputed = "DISPUTED"
+    unknown = "UNKNOWN"
 
 
 class User(Base):
@@ -94,7 +104,11 @@ class UserSession(Base):
 
 class CompanyDocument(Base):
     __tablename__ = "company_documents"
-    __table_args__ = (Index("ix_company_documents_company_status", "company_id", "status"),)
+    __table_args__ = (
+        Index("ix_company_documents_company_status", "company_id", "status"),
+        Index("ix_company_documents_company_expiry", "company_id", "expiry_date"),
+        UniqueConstraint("company_id", "sha256", name="uq_company_documents_company_sha256"),
+    )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
     company_id: Mapped[str] = mapped_column(ForeignKey("companies.id", ondelete="CASCADE"))
@@ -105,12 +119,23 @@ class CompanyDocument(Base):
     size_bytes: Mapped[int] = mapped_column(Integer)
     sha256: Mapped[str] = mapped_column(String(64))
     status: Mapped[str] = mapped_column(String(32), default="pending_verification")
+    expiry_date: Mapped[date | None] = mapped_column(Date)
     uploaded_by: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+    updated_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), default=utc_now, onupdate=utc_now
+    )
+    archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    reviewed_by: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    review_note: Mapped[str | None] = mapped_column(Text)
 
 
 class DocumentVersion(Base):
     __tablename__ = "document_versions"
+    __table_args__ = (
+        UniqueConstraint("company_id", "sha256", name="uq_document_versions_company_sha256"),
+    )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
     company_id: Mapped[str] = mapped_column(ForeignKey("companies.id", ondelete="CASCADE"), index=True)
@@ -119,7 +144,34 @@ class DocumentVersion(Base):
     )
     version_number: Mapped[int] = mapped_column(Integer)
     storage_key: Mapped[str] = mapped_column(String(512))
+    filename: Mapped[str | None] = mapped_column(String(255))
+    content_type: Mapped[str | None] = mapped_column(String(120))
+    size_bytes: Mapped[int | None] = mapped_column(Integer)
     sha256: Mapped[str] = mapped_column(String(64))
+    expiry_date: Mapped[date | None] = mapped_column(Date)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+
+
+class DocumentExtraction(Base):
+    __tablename__ = "document_extractions"
+    __table_args__ = (
+        UniqueConstraint("version_id", name="uq_document_extractions_version_id"),
+        Index("ix_document_extractions_company_document", "company_id", "document_id"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    company_id: Mapped[str] = mapped_column(ForeignKey("companies.id", ondelete="CASCADE"))
+    document_id: Mapped[str] = mapped_column(
+        ForeignKey("company_documents.id", ondelete="CASCADE")
+    )
+    version_id: Mapped[str] = mapped_column(
+        ForeignKey("document_versions.id", ondelete="CASCADE")
+    )
+    status: Mapped[str] = mapped_column(String(32))
+    method: Mapped[str] = mapped_column(String(40))
+    extracted_text: Mapped[str] = mapped_column(Text, default="")
+    source_map: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
+    character_count: Mapped[int] = mapped_column(Integer, default=0)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
 
 
@@ -131,11 +183,69 @@ class VerifiedFact(Base):
     document_id: Mapped[str | None] = mapped_column(
         ForeignKey("company_documents.id", ondelete="SET NULL"), index=True
     )
+    source_version_id: Mapped[str | None] = mapped_column(
+        ForeignKey("document_versions.id", ondelete="SET NULL"), index=True
+    )
     fact_key: Mapped[str] = mapped_column(String(120))
     fact_value: Mapped[dict[str, Any]] = mapped_column(JSON)
     evidence: Mapped[dict[str, Any]] = mapped_column(JSON)
-    verification_status: Mapped[str] = mapped_column(String(32), default="pending")
+    source_locator: Mapped[str | None] = mapped_column(String(255))
+    normalized_value: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+    supporting_text: Mapped[str | None] = mapped_column(Text)
+    page_number: Mapped[int | None] = mapped_column(Integer)
+    confidence: Mapped[float | None] = mapped_column()
+    verification_status: Mapped[str] = mapped_column(
+        String(32), default=FactStatus.unverified.value, index=True
+    )
     verified_by: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    review_note: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+    updated_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), default=utc_now, onupdate=utc_now
+    )
+
+
+class FactRevision(Base):
+    __tablename__ = "verified_fact_revisions"
+    __table_args__ = (Index("ix_fact_revisions_company_fact", "company_id", "fact_id"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    company_id: Mapped[str] = mapped_column(ForeignKey("companies.id", ondelete="CASCADE"))
+    fact_id: Mapped[str] = mapped_column(
+        ForeignKey("verified_facts.id", ondelete="CASCADE")
+    )
+    previous_source_version_id: Mapped[str | None] = mapped_column(
+        ForeignKey("document_versions.id", ondelete="SET NULL")
+    )
+    new_source_version_id: Mapped[str | None] = mapped_column(
+        ForeignKey("document_versions.id", ondelete="SET NULL")
+    )
+    changed_by: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"))
+    previous_value: Mapped[dict[str, Any]] = mapped_column(JSON)
+    new_value: Mapped[dict[str, Any]] = mapped_column(JSON)
+    previous_normalized_value: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+    new_normalized_value: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+    previous_evidence: Mapped[dict[str, Any]] = mapped_column(JSON)
+    new_evidence: Mapped[dict[str, Any]] = mapped_column(JSON)
+    previous_status: Mapped[str] = mapped_column(String(32))
+    new_status: Mapped[str] = mapped_column(String(32))
+    previous_review_note: Mapped[str | None] = mapped_column(Text)
+    new_review_note: Mapped[str | None] = mapped_column(Text)
+    review_note: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+
+
+class CompanyDocumentRequirement(Base):
+    __tablename__ = "company_document_requirements"
+    __table_args__ = (
+        UniqueConstraint("company_id", "category", name="uq_company_document_requirement"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    company_id: Mapped[str] = mapped_column(ForeignKey("companies.id", ondelete="CASCADE"))
+    category: Mapped[str] = mapped_column(String(80))
+    created_by: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
 
 
