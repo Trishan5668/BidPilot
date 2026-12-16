@@ -33,22 +33,23 @@ Document automation tests cover the supplied Annexure 1–12 DOCX, split-run rep
 
 The offline bid-workflow integration test uses the supplied searchable GeM tender PDF and Annexure 1–12 DOCX with explicitly labeled mock company evidence. It checks exact source-quote/page traceability, current eligibility evidence, declaration review, sample seller identity removal, output opening, exact ZIP members, and cross-company rejection. It does not call Gemini, OCR, or GeM.
 
-Local-agent tests cover page-content status, visible form-metadata filtering, security challenge detection, typed action allowlisting, GeM URL validation, device credentials/revocation, job lifecycle, and interrupted-task recovery.
+Local-agent tests cover page-content status, visible form-metadata filtering, security challenge detection, typed action allowlisting, GeM URL validation, device credentials/revocation, job lifecycle, and interrupted-task recovery. Browser automation tests exercise a persistent Chromium context against a local mock portal, including exact-label inspection/fill, conflict and declaration blocking, security challenges, approved DOCX selection, visible success evidence, and one-time transfer restrictions. API tests cover company-scoped human-verified fact mapping and approved-document transfer, replay rejection, and stale-document invalidation.
 
 There is no standalone frontend component-test runner. TypeScript validation and the production Next.js static build are run; API workflows are tested with FastAPI's in-process client and isolated SQLite database.
 
-## Verification recorded for this change
+## Verification recorded for the browser-automation slice
 
-- Backend: `python -m pytest -q` — **57 passed**.
+- Backend: `python -m pytest -q` — **60 passed**.
+- Focused agent/API/browser checks — **9 passed**, including a stale approved-document version rejection and single-use transfer-token replay rejection.
 - Python: `python -m compileall -q app migrations tests` — passed.
-- Targeted Ruff checks on all changed backend modules and tests — passed.
-- Database: full Alembic upgrade and `alembic check` on a fresh temporary SQLite database — passed with no schema drift. The temporary database was removed.
-- Frontend: `npm run typecheck` — passed; `npm run build` — passed and produced the static export.
+- Targeted Ruff checks on changed agent backend modules and tests — passed.
+- Frontend: `npm run typecheck` and `npm run build` — passed; build produced the static export.
+- No database schema changes were made for browser automation. The preceding document-workflow change passed a fresh temporary SQLite migration upgrade and `alembic check`; those commands were not rerun for this schema-free slice.
 - DOCX tests assert structural and formatting invariants, not rendered pixel comparison. LibreOffice was not available for automated DOCX rendering in this environment; human visual inspection remains required.
 
 ## Verification boundaries
 
 - The integration test is offline and uses mock company facts. It is not a real tender submission or hosted-system test.
 - Gemini and Tesseract have historical real-integration smoke-test results documented in [IMPLEMENTATION_STATUS.md](./IMPLEMENTATION_STATUS.md); they were not called during this test run.
-- No GeM login/session, live browser upload, CAPTCHA/OTP/MFA interaction, legal declaration execution, final submission, or legally valid signature was tested or automated.
+- Browser filling/upload was exercised only against a local mock portal. No live GeM login/session, portal upload, CAPTCHA/OTP/MFA interaction, legal declaration execution, final submission, or legally valid signature was tested or automated.
 - Tauri native packaging and hosted PostgreSQL were not verified in this run.

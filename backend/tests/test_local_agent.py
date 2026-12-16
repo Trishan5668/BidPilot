@@ -60,7 +60,20 @@ def test_agent_reports_visible_text_and_filters_sensitive_fields():
     assert result["visible_text"] == "Tender details upload required"
     assert result["page_content_character_count"] == len("Tender details upload required")
     assert result["security_challenge_detected"] is False
-    assert result["visible_field_metadata"] == [{"type": "text", "label": "Bidder name"}]
+    assert result["visible_field_metadata"] == [
+        {
+            "type": "text",
+            "label": "Bidder name",
+            "required": False,
+            "options": [],
+        },
+        {
+            "type": "file",
+            "label": "Upload document",
+            "required": False,
+            "options": [],
+        },
+    ]
 
 
 def test_agent_marks_empty_text_and_detects_security_challenges():
@@ -83,12 +96,14 @@ def test_agent_task_parser_accepts_only_the_typed_page_open_action():
                 "url": "https://gem.gov.in/tender/1",
                 "tender_title": "Reference tender",
                 "tender_id": "tender-id",
+                "tender_external_id": "GEM/2026/B/12345",
             },
         }
     )
 
     assert job.id == "job-id"
     assert job.payload.url == "https://gem.gov.in/tender/1"
+    assert job.payload.tender_external_id == "GEM/2026/B/12345"
     with pytest.raises(ValueError):
         OpenTenderSourceJob.model_validate(
             {

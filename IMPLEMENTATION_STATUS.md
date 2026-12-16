@@ -14,7 +14,7 @@ Last updated: 2026-12-16
 | PDF workflow | Implemented; mock verified | Fills existing form fields or user-positioned text; previews page dimensions and widget metadata; validates output rendering, page count, text/placement, and signature image position. PNGs are visual signature overlays only, not legal digital signatures. |
 | Readiness and ZIP assembly | Implemented; offline integration tested | Aggregates tender extraction, mandatory source-quote traceability, configured current company document categories, saved eligibility plus current deterministic rule outcomes, and approved documents. ZIP creation verifies selected inputs and exact required-item keys; only the declared files are included. Users remain responsible for identifying the full mandatory annexure list and reviewing the output. |
 | Approvals and participation | Implemented | Generated-document approval, independent participation review, human checklist, and user-attested recording of external submission. BidPilot does not submit. |
-| Local browser agent | Page-reading only | A typed action allowlist supports only a user-confirmed official GeM page open/read. Playwright uses a persistent local browser profile, extracts visible text and safe form metadata, saves screenshots locally, and flags security challenges. No form fill, upload, CAPTCHA/OTP/MFA bypass, declaration, signature, or final submission action exists. |
+| Local browser agent | Guided preparation; mock-portal verified | Typed allowlisted actions inspect visible page content, fill exact-label fields only from explicitly approved current human-verified Vault facts, and select approved tender-associated DOCX files for exact file inputs. Uses a persistent local Chromium profile and one-time per-transfer credentials; screenshots stay local. Conflicts and security challenges stop work. Upload statuses distinguish file selection from a portal-visible success notice. No portal-specific multi-step recovery, live GeM verification, CAPTCHA/OTP/MFA interaction, declaration, signature, or final submission action exists. |
 
 ## Verification levels
 
@@ -34,7 +34,7 @@ Last updated: 2026-12-16
 ### End-to-end verification
 
 - The offline backend integration test covers the tender evidence → mock Vault evidence → annexure population → readiness → exact ZIP path.
-- No live GeM account/session, upload verification, portal checkpoint/recovery, final bid submission, or legally valid signature has been end-to-end verified.
+- Mock browser form filling and file selection were tested only against a local portal. No live GeM account/session, real portal-side upload persistence, portal checkpoint/recovery, final bid submission, or legally valid signature has been end-to-end verified.
 - No hosted PostgreSQL or remote deployment was exercised. A native Tauri package requires Windows SDK libraries not available in the prior build environment.
 
 ## Operator configuration
@@ -48,4 +48,4 @@ Last updated: 2026-12-16
 
 - Requirement and document mapping is evidence-supported but not a legal review; unsupported claims must be supplied or confirmed by a human.
 - The package builder uses explicitly selected files and configured company-document requirements. It cannot independently know every tender-specific mandatory annexure.
-- The agent cannot populate forms, upload or verify files, recover a multi-step portal workflow, or interact with portal security controls. Human GeM preparation and submission remain required.
+- The agent cannot recover a multi-step portal workflow or verify backend persistence from a page notice. It supports only approved DOCX file selection, not PDF/XLSX upload. Human review of every result, security control, legal action, and final submission remains required.

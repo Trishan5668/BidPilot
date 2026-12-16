@@ -1,14 +1,27 @@
 import asyncio
 import hashlib
+import hmac
 import json
 import logging
+import re
 import secrets
-from urllib.parse import urlsplit
+from datetime import UTC, datetime, timedelta
+from urllib.parse import quote, urlsplit
 
-from fastapi import APIRouter, Depends, HTTPException, WebSocket, WebSocketDisconnect, status
+from fastapi import (
+    APIRouter,
+    Depends,
+    Header,
+    HTTPException,
+    Response,
+    WebSocket,
+    WebSocketDisconnect,
+    status,
+)
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user, require_company_role
+from app.automation.security_guard import is_blocked_field_label
 from app.core.config import get_settings
 from app.db.models import (
     AgentDevice,
@@ -18,8 +31,11 @@ from app.db.models import (
     Company,
     CompanyMember,
     CompanyRole,
+    GeneratedDocument,
+    GeneratedDocumentVersion,
     Tender,
     User,
+    VerifiedFact,
     new_id,
     utc_now,
 )
@@ -28,15 +44,20 @@ from app.schemas.agent import (
     AgentDeviceCreate,
     AgentDeviceRead,
     AgentDeviceRegistered,
+    AgentFillFieldsRequest,
+    AgentInspectPageRequest,
+    AgentUploadDocumentRequest,
     AutomationJobRead,
     OpenTenderSourceRequest,
 )
+from app.services.eligibility import is_current_verified_fact
+from app.services.storage import StorageObjectNotFound, StorageUnavailable, get_storage
 
 router = APIRouter(tags=["local agent"])
 logger = logging.getLogger(__name__)
 READ_ROLES = {CompanyRole.owner, CompanyRole.admin, CompanyRole.editor, CompanyRole.viewer}
 WRITE_ROLES = {CompanyRole.owner, CompanyRole.admin, CompanyRole.editor}
-MAX_AGENT_MESSAGE_BYTES = 10_000
+MAX_AGENT_MESSAGE_BYTES = 32_000
 
 
 def _credential_hash(token: str) -> str:
@@ -71,6 +92,173 @@ def _require_company(
     if company is None or company.is_archived:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Company not found")
     return company
+
+
+def _queue_job(
+    db: Session,
+    *,
+    company_id: str,
+    tender: Tender,
+    user: User,
+    kind: str,
+    payload: dict[str, object],
+    audit_details: dict[str, object] | None = None,
+) -> AutomationJob:
+    job = AutomationJob(
+        id=new_id(),
+        company_id=company_id,
+        created_by=user.id,
+        kind=kind,
+        status="queued",
+        checkpoint={"step": "queued"},
+        payload=payload,
+    )
+    db.add(job)
+    db.add(
+        AuditLog(
+            user_id=user.id,
+            company_id=company_id,
+            action="agent_job.queued",
+            resource_type="automation_job",
+            resource_id=job.id,
+            details={
+                "kind": job.kind,
+                "tender_id": tender.id,
+                **(audit_details or {}),
+            },
+        )
+    )
+    db.commit()
+    db.refresh(job)
+    return job
+
+
+def _get_company_tender(
+    db: Session,
+    company_id: str,
+    tender_id: str,
+) -> Tender:
+    tender = (
+        db.query(Tender)
+        .filter_by(id=tender_id, company_id=company_id)
+        .one_or_none()
+    )
+    if tender is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Tender not found")
+    return tender
+
+
+def _fact_value(fact: VerifiedFact, key: str) -> str | bool:
+    candidates = (fact.normalized_value, fact.fact_value)
+    for candidate in candidates:
+        if not isinstance(candidate, dict) or key not in candidate:
+            continue
+        value = candidate[key]
+        if isinstance(value, (str, bool, int, float)):
+            normalized = str(value).strip() if not isinstance(value, bool) else value
+            if normalized != "":
+                return normalized
+    raise HTTPException(
+        status.HTTP_422_UNPROCESSABLE_CONTENT,
+        "The selected source fact does not contain one unambiguous scalar value.",
+    )
+
+
+def _fact_value_hash(value: str | bool) -> str:
+    return hashlib.sha256(str(value).encode("utf-8")).hexdigest()
+
+
+def _assigned_agent_job(
+    db: Session,
+    *,
+    device: AgentDevice,
+    job_id: str,
+    expected_kind: str,
+) -> AutomationJob:
+    job = (
+        db.query(AutomationJob)
+        .filter_by(
+            id=job_id,
+            device_id=device.id,
+            status="in_progress",
+            kind=expected_kind,
+        )
+        .one_or_none()
+    )
+    if job is None or job.company_id is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Active agent job not found")
+    agent_user = db.get(User, device.user_id)
+    if agent_user is None or not agent_user.is_active:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Active agent job not found")
+    membership = (
+        db.query(CompanyMember.id)
+        .join(Company, Company.id == CompanyMember.company_id)
+        .filter(
+            CompanyMember.company_id == job.company_id,
+            CompanyMember.user_id == device.user_id,
+            Company.is_archived.is_(False),
+        )
+        .first()
+    )
+    if membership is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Active agent job not found")
+    return job
+
+
+def _assigned_transfer_job(
+    db: Session,
+    *,
+    job_id: str,
+    expected_kind: str,
+    authorization: str | None,
+) -> AutomationJob:
+    if not isinstance(authorization, str) or not authorization.startswith("Bearer "):
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "A one-time transfer token is required")
+    transfer_token = authorization[7:].strip()
+    if len(transfer_token) < 40:
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "A one-time transfer token is required")
+    job = (
+        db.query(AutomationJob)
+        .filter_by(id=job_id, kind=expected_kind, status="in_progress")
+        .one_or_none()
+    )
+    if job is None or job.device_id is None or not isinstance(job.checkpoint, dict):
+        raise HTTPException(
+            status.HTTP_401_UNAUTHORIZED, "The transfer token is invalid or expired"
+        )
+    checkpoint = job.checkpoint
+    expected_hash = checkpoint.get("transfer_token_hash")
+    expires_at = checkpoint.get("transfer_token_expires_at")
+    try:
+        expires = datetime.fromisoformat(str(expires_at)).astimezone(UTC)
+    except ValueError:
+        raise HTTPException(
+            status.HTTP_401_UNAUTHORIZED,
+            "The transfer token is invalid or expired",
+        ) from None
+    if (
+        not isinstance(expected_hash, str)
+        or not hmac.compare_digest(_credential_hash(transfer_token), expected_hash)
+        or checkpoint.get("transfer_token_used") is True
+        or expires <= datetime.now(UTC)
+    ):
+        raise HTTPException(
+            status.HTTP_401_UNAUTHORIZED, "The transfer token is invalid or expired"
+        )
+    device = db.get(AgentDevice, job.device_id)
+    if device is None or device.revoked_at is not None:
+        raise HTTPException(
+            status.HTTP_401_UNAUTHORIZED, "The transfer token is invalid or expired"
+        )
+    job = _assigned_agent_job(
+        db,
+        device=device,
+        job_id=job_id,
+        expected_kind=expected_kind,
+    )
+    job.checkpoint = {**checkpoint, "transfer_token_used": True}
+    db.commit()
+    return job
 
 
 @router.post(
@@ -172,46 +360,383 @@ def queue_open_source_job(
     _require_company(db, company_id, user, WRITE_ROLES)
     if payload.tender_id != tender_id:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Tender identifier mismatch")
-    tender = (
-        db.query(Tender)
-        .filter_by(id=tender_id, company_id=company_id)
-        .one_or_none()
-    )
-    if tender is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "Tender not found")
+    tender = _get_company_tender(db, company_id, tender_id)
     if not _official_tender_url(tender.source_url):
         raise HTTPException(
             status.HTTP_422_UNPROCESSABLE_CONTENT,
             "The tender source must be an HTTPS URL on gem.gov.in",
         )
-    job = AutomationJob(
-        id=new_id(),
+    return _queue_job(
+        db,
         company_id=company_id,
-        created_by=user.id,
+        tender=tender,
+        user=user,
         kind="open_tender_source",
-        status="queued",
-        checkpoint={"step": "queued"},
         payload={
             "action": "open_tender_source",
             "url": tender.source_url,
             "tender_id": tender.id,
             "tender_title": tender.title,
+            "tender_external_id": tender.external_id,
         },
     )
-    db.add(job)
+
+
+@router.post(
+    "/companies/{company_id}/tenders/{tender_id}/agent/inspect-page",
+    response_model=AutomationJobRead,
+    status_code=status.HTTP_201_CREATED,
+)
+def queue_inspect_page_job(
+    company_id: str,
+    tender_id: str,
+    payload: AgentInspectPageRequest,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> AutomationJob:
+    _require_company(db, company_id, user, WRITE_ROLES)
+    if payload.tender_id != tender_id:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Tender identifier mismatch")
+    tender = _get_company_tender(db, company_id, tender_id)
+    return _queue_job(
+        db,
+        company_id=company_id,
+        tender=tender,
+        user=user,
+        kind="inspect_current_page",
+        payload={
+            "action": "inspect_current_page",
+            "tender_id": tender.id,
+            "tender_title": tender.title,
+            "tender_external_id": tender.external_id,
+        },
+    )
+
+
+@router.post(
+    "/companies/{company_id}/tenders/{tender_id}/agent/fill-fields",
+    response_model=AutomationJobRead,
+    status_code=status.HTTP_201_CREATED,
+)
+def queue_fill_fields_job(
+    company_id: str,
+    tender_id: str,
+    payload: AgentFillFieldsRequest,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> AutomationJob:
+    _require_company(db, company_id, user, WRITE_ROLES)
+    if payload.tender_id != tender_id:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Tender identifier mismatch")
+    tender = _get_company_tender(db, company_id, tender_id)
+    prepared_fields: list[dict[str, object]] = []
+    seen_labels: set[str] = set()
+    for requested in payload.fields:
+        label = requested.label.strip()
+        if is_blocked_field_label(label):
+            raise HTTPException(
+                status.HTTP_422_UNPROCESSABLE_CONTENT,
+                (
+                    "Legal declarations, credentials, security challenges, and final actions "
+                    "are not automatable."
+                ),
+            )
+        if label.casefold() in seen_labels:
+            raise HTTPException(
+                status.HTTP_422_UNPROCESSABLE_CONTENT,
+                "A visible field may only be mapped once per action.",
+            )
+        seen_labels.add(label.casefold())
+        fact = db.get(VerifiedFact, requested.source_fact_id)
+        if (
+            fact is None
+            or not is_current_verified_fact(db, fact, company_id, datetime.now(UTC).date())
+        ):
+            raise HTTPException(
+                status.HTTP_422_UNPROCESSABLE_CONTENT,
+                "Every source must be a current human-verified fact for this company.",
+            )
+        if re.search(r"password|otp|captcha|mfa|bank|digital.signature|dsc", fact.fact_key, re.I):
+            raise HTTPException(
+                status.HTTP_422_UNPROCESSABLE_CONTENT,
+                "Sensitive credentials and security data cannot be mapped to browser fields.",
+            )
+        value = _fact_value(fact, requested.source_value_key)
+        if requested.field_type in {"checkbox", "radio"} and not isinstance(value, bool):
+            raise HTTPException(
+                status.HTTP_422_UNPROCESSABLE_CONTENT,
+                "Checkbox and radio fields require an explicitly boolean verified fact.",
+            )
+        if requested.field_type in {"text", "textarea", "number", "date", "select"}:
+            if not isinstance(value, str) or len(value) > 2_000:
+                raise HTTPException(
+                    status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    "This field type requires a verified text value.",
+                )
+        evidence = fact.supporting_text or json.dumps(
+            fact.normalized_value or fact.fact_value,
+            ensure_ascii=False,
+            sort_keys=True,
+        )
+        if str(value).casefold() not in evidence.casefold():
+            raise HTTPException(
+                status.HTTP_422_UNPROCESSABLE_CONTENT,
+                "The proposed value is not present in the verified source evidence.",
+            )
+        prepared_fields.append(
+            {
+                "label": label,
+                "field_type": requested.field_type,
+                "source_fact_id": fact.id,
+                "source_version_id": fact.source_version_id,
+                "source_value_key": requested.source_value_key,
+                "value_sha256": _fact_value_hash(value),
+            }
+        )
+    return _queue_job(
+        db,
+        company_id=company_id,
+        tender=tender,
+        user=user,
+        kind="fill_approved_fields",
+        payload={
+            "action": "fill_approved_fields",
+            "tender_id": tender.id,
+            "tender_title": tender.title,
+            "tender_external_id": tender.external_id,
+            "fields": prepared_fields,
+        },
+        audit_details={
+            "operator_approved": True,
+            "fields": [
+                {
+                    "label": field["label"],
+                    "source_fact_id": field["source_fact_id"],
+                    "source_version_id": field["source_version_id"],
+                    "value_sha256": field["value_sha256"],
+                }
+                for field in prepared_fields
+            ],
+        },
+    )
+
+
+@router.post(
+    "/companies/{company_id}/tenders/{tender_id}/agent/upload-document",
+    response_model=AutomationJobRead,
+    status_code=status.HTTP_201_CREATED,
+)
+def queue_upload_document_job(
+    company_id: str,
+    tender_id: str,
+    payload: AgentUploadDocumentRequest,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> AutomationJob:
+    _require_company(db, company_id, user, WRITE_ROLES)
+    if payload.tender_id != tender_id:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Tender identifier mismatch")
+    if is_blocked_field_label(payload.target_label):
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "Security, declaration, signing, and submission controls are not automatable.",
+        )
+    tender = _get_company_tender(db, company_id, tender_id)
+    document = (
+        db.query(GeneratedDocument)
+        .filter_by(id=payload.document_id, company_id=company_id, tender_id=tender_id)
+        .one_or_none()
+    )
+    if document is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Tender document not found")
+    if document.status != "approved":
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            "Only an explicitly approved generated document can be uploaded.",
+        )
+    version = (
+        db.query(GeneratedDocumentVersion)
+        .filter_by(
+            company_id=company_id,
+            generated_document_id=document.id,
+            version_number=document.current_version,
+        )
+        .one_or_none()
+    )
+    if version is None:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            "The approved document version is unavailable",
+        )
+    filename = re.sub(r"[^A-Za-z0-9._-]+", "_", document.title).strip("._-")[:150]
+    if not filename:
+        filename = "approved-document"
+    if not filename.lower().endswith(".docx"):
+        filename += ".docx"
+    return _queue_job(
+        db,
+        company_id=company_id,
+        tender=tender,
+        user=user,
+        kind="upload_approved_document",
+        payload={
+            "action": "upload_approved_document",
+            "tender_id": tender.id,
+            "tender_title": tender.title,
+            "tender_external_id": tender.external_id,
+            "document_id": document.id,
+            "target_label": payload.target_label.strip(),
+            "filename": filename,
+            "expected_sha256": version.content_hash,
+        },
+        audit_details={
+            "operator_approved": True,
+            "document_id": document.id,
+            "document_version": version.version_number,
+            "document_sha256": version.content_hash,
+            "target_label": payload.target_label.strip(),
+        },
+    )
+
+
+@router.get("/agent/jobs/{job_id}/fields")
+def download_approved_field_values(
+    job_id: str,
+    response: Response,
+    authorization: str | None = Header(default=None),
+    db: Session = Depends(get_db),
+) -> dict[str, object]:
+    response.headers["Cache-Control"] = "no-store"
+    job = _assigned_transfer_job(
+        db,
+        job_id=job_id,
+        expected_kind="fill_approved_fields",
+        authorization=authorization,
+    )
+    values: list[dict[str, object]] = []
+    for mapping in job.payload.get("fields", []):
+        if not isinstance(mapping, dict):
+            raise HTTPException(status.HTTP_409_CONFLICT, "The approved field mapping is invalid")
+        if is_blocked_field_label(str(mapping.get("label", ""))):
+            raise HTTPException(
+                status.HTTP_409_CONFLICT,
+                "The mapping targets a protected human-only field.",
+            )
+        fact = db.get(VerifiedFact, mapping.get("source_fact_id"))
+        if (
+            fact is None
+            or job.company_id is None
+            or not is_current_verified_fact(db, fact, job.company_id, datetime.now(UTC).date())
+        ):
+            raise HTTPException(
+                status.HTTP_409_CONFLICT,
+                "A verified source changed or expired; the field action was stopped.",
+            )
+        value = _fact_value(fact, str(mapping.get("source_value_key", "")))
+        if _fact_value_hash(value) != mapping.get("value_sha256"):
+            raise HTTPException(
+                status.HTTP_409_CONFLICT,
+                "A verified source changed; the field action was stopped.",
+            )
+        values.append(
+            {
+                "label": mapping["label"],
+                "field_type": mapping["field_type"],
+                "source_fact_id": fact.id,
+                "source_version_id": fact.source_version_id,
+                "value": value,
+            }
+        )
+    return {"fields": values}
+
+
+@router.get("/agent/jobs/{job_id}/file")
+def download_approved_job_file(
+    job_id: str,
+    response: Response,
+    authorization: str | None = Header(default=None),
+    db: Session = Depends(get_db),
+) -> Response:
+    response.headers["Cache-Control"] = "no-store"
+    job = _assigned_transfer_job(
+        db,
+        job_id=job_id,
+        expected_kind="upload_approved_document",
+        authorization=authorization,
+    )
+    document = (
+        db.query(GeneratedDocument)
+        .filter_by(
+            id=job.payload.get("document_id"),
+            company_id=job.company_id,
+            tender_id=job.payload.get("tender_id"),
+            status="approved",
+        )
+        .one_or_none()
+    )
+    if document is None:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            "The selected document is no longer approved for this tender.",
+        )
+    version = (
+        db.query(GeneratedDocumentVersion)
+        .filter_by(
+            company_id=job.company_id,
+            generated_document_id=document.id,
+            version_number=document.current_version,
+        )
+        .one_or_none()
+    )
+    expected_hash = job.payload.get("expected_sha256")
+    if version is None or version.content_hash != expected_hash:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            "The approved document version changed after this upload was queued.",
+        )
+    try:
+        content = get_storage().get_bytes(version.storage_key)
+    except StorageObjectNotFound as exc:
+        raise HTTPException(
+            status.HTTP_404_NOT_FOUND,
+            "Approved document content not found",
+        ) from exc
+    except StorageUnavailable as exc:
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "Private document storage is unavailable",
+        ) from exc
+    if hashlib.sha256(content).hexdigest() != expected_hash:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            "The stored document bytes do not match the approved version hash.",
+        )
+    if len(content) > 25 * 1024 * 1024:
+        raise HTTPException(
+            status.HTTP_413_CONTENT_TOO_LARGE,
+            "Approved document exceeds upload limit",
+        )
+    safe_filename = str(job.payload.get("filename", "approved-document.docx"))
     db.add(
         AuditLog(
-            user_id=user.id,
-            company_id=company_id,
-            action="agent_job.queued",
+            user_id=job.created_by,
+            company_id=job.company_id,
+            action="agent_job.approved_file_downloaded",
             resource_type="automation_job",
             resource_id=job.id,
-            details={"kind": job.kind, "tender_id": tender.id},
+            details={"document_id": document.id, "sha256": expected_hash},
         )
     )
     db.commit()
-    db.refresh(job)
-    return job
+    return Response(
+        content=content,
+        media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        headers={
+            "Content-Disposition": f"attachment; filename*=UTF-8''{quote(safe_filename)}",
+            "Content-Length": str(len(content)),
+            "Cache-Control": "no-store",
+        },
+    )
 
 
 @router.get(
@@ -275,7 +800,8 @@ def cancel_queued_job(
 
 def _safe_message_size(message: object) -> bool:
     try:
-        return len(json.dumps(message, separators=(",", ":"), allow_nan=False).encode("utf-8")) <= MAX_AGENT_MESSAGE_BYTES
+        serialized = json.dumps(message, separators=(",", ":"), allow_nan=False)
+        return len(serialized.encode("utf-8")) <= MAX_AGENT_MESSAGE_BYTES
     except (TypeError, ValueError):
         return False
 
@@ -298,7 +824,7 @@ async def connect_local_agent(websocket: WebSocket) -> None:
     try:
         try:
             authentication = await asyncio.wait_for(websocket.receive_json(), timeout=10)
-        except asyncio.TimeoutError:
+        except TimeoutError:
             await websocket.close(code=1008)
             return
         token = authentication.get("token") if isinstance(authentication, dict) else None
@@ -350,6 +876,7 @@ async def connect_local_agent(websocket: WebSocket) -> None:
                     .join(Company, Company.id == AutomationJob.company_id)
                     .filter(
                         CompanyMember.user_id == agent_user.id,
+                        CompanyMember.role.in_(WRITE_ROLES),
                         Company.is_archived.is_(False),
                         AutomationJob.status == "queued",
                         AutomationJob.device_id.is_(None),
@@ -364,7 +891,23 @@ async def connect_local_agent(websocket: WebSocket) -> None:
                     continue
                 job.status = "in_progress"
                 job.device_id = device.id
-                job.checkpoint = {"step": "leased", "leased_at": utc_now().isoformat()}
+                checkpoint: dict[str, object] = {
+                    "step": "leased",
+                    "leased_at": utc_now().isoformat(),
+                }
+                transfer_token = None
+                if job.kind in {"fill_approved_fields", "upload_approved_document"}:
+                    transfer_token = secrets.token_urlsafe(32)
+                    checkpoint.update(
+                        {
+                            "transfer_token_hash": _credential_hash(transfer_token),
+                            "transfer_token_expires_at": (
+                                datetime.now(UTC) + timedelta(minutes=5)
+                            ).isoformat(),
+                            "transfer_token_used": False,
+                        }
+                    )
+                job.checkpoint = checkpoint
                 job.updated_at = utc_now()
                 db.add(
                     AuditLog(
@@ -377,13 +920,21 @@ async def connect_local_agent(websocket: WebSocket) -> None:
                     )
                 )
                 db.commit()
+                job_data = AutomationJobRead.model_validate(job).model_dump(mode="json")
+                if transfer_token is not None:
+                    job_data["transfer_token"] = transfer_token
                 await websocket.send_json(
-                    {"type": "job", "job": AutomationJobRead.model_validate(job).model_dump(mode="json")}
+                    {
+                        "type": "job",
+                        "job": job_data,
+                    }
                 )
                 continue
 
             job_id = message.get("job_id")
-            if message_type not in {"checkpoint", "complete", "fail"} or not isinstance(job_id, str):
+            if message_type not in {"checkpoint", "complete", "fail"} or not isinstance(
+                job_id, str
+            ):
                 await websocket.close(code=1008)
                 return
             job = (
@@ -392,7 +943,9 @@ async def connect_local_agent(websocket: WebSocket) -> None:
                 .one_or_none()
             )
             if job is None:
-                await websocket.send_json({"type": "error", "message": "Job is not assigned to this device"})
+                await websocket.send_json(
+                    {"type": "error", "message": "Job is not assigned to this device"}
+                )
                 continue
             membership = (
                 db.query(CompanyMember.id)
@@ -400,6 +953,7 @@ async def connect_local_agent(websocket: WebSocket) -> None:
                 .filter(
                     CompanyMember.company_id == job.company_id,
                     CompanyMember.user_id == agent_user.id,
+                    CompanyMember.role.in_(WRITE_ROLES),
                     Company.is_archived.is_(False),
                 )
                 .first()
@@ -409,7 +963,9 @@ async def connect_local_agent(websocket: WebSocket) -> None:
                 job.device_id = None
                 job.updated_at = utc_now()
                 db.commit()
-                await websocket.send_json({"type": "error", "message": "Company access was removed"})
+                await websocket.send_json(
+                    {"type": "error", "message": "Company access was removed"}
+                )
                 continue
 
             if message_type == "checkpoint":
@@ -417,7 +973,13 @@ async def connect_local_agent(websocket: WebSocket) -> None:
                 if not isinstance(checkpoint, dict) or not _safe_message_size(checkpoint):
                     await websocket.send_json({"type": "error", "message": "Invalid checkpoint"})
                     continue
-                job.checkpoint = checkpoint
+                db.refresh(job)
+                transfer_state = {
+                    key: value
+                    for key, value in (job.checkpoint or {}).items()
+                    if key.startswith("transfer_token_")
+                }
+                job.checkpoint = {**transfer_state, **checkpoint}
                 job.updated_at = utc_now()
                 db.commit()
                 await websocket.send_json({"type": "checkpoint_saved", "job_id": job.id})
@@ -433,7 +995,9 @@ async def connect_local_agent(websocket: WebSocket) -> None:
             else:
                 message_text = message.get("message", "The local agent reported a failure.")
                 if not isinstance(message_text, str):
-                    await websocket.send_json({"type": "error", "message": "Invalid failure message"})
+                    await websocket.send_json(
+                        {"type": "error", "message": "Invalid failure message"}
+                    )
                     continue
                 job.result = {"message": message_text[:1000]}
                 job.status = "failed"
@@ -450,7 +1014,9 @@ async def connect_local_agent(websocket: WebSocket) -> None:
                 )
             )
             db.commit()
-            await websocket.send_json({"type": "job_updated", "job_id": job.id, "status": job.status})
+            await websocket.send_json(
+                {"type": "job_updated", "job_id": job.id, "status": job.status}
+            )
     except WebSocketDisconnect:
         pass
     finally:

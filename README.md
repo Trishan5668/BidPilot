@@ -10,7 +10,7 @@ BidPilot is a company-isolated bid-preparation workspace that connects tender in
 - DOCX field/template analysis across paragraphs, split runs, tables, headers, and footers; semantic mapping, explicit field evidence, declaration confirmation, safe removal of sample values, and formatting-preserving replacements.
 - PDF interactive field filling and coordinate-based text placement, rendered page preview and position selection, output validation, and explicitly authorized PNG signature overlays. A PNG is a visual overlay, not a cryptographic or legally valid digital signature.
 - Bid readiness checks aggregate source-traceable mandatory requirements, extraction state, configured current company evidence, saved eligibility, and independently approved bid documents. ZIP creation verifies selected company evidence and approved documents and contains exactly the declared file selection.
-- The local agent opens a confirmed GeM source in a persistent local Chromium profile and returns visible text and safe form metadata. It does not fill forms or upload documents.
+- The local agent can inspect a confirmed GeM page, fill explicitly mapped fields from current human-verified Vault facts, and select an independently approved DOCX for an exact upload field. Actions stop on conflicts, unsupported fields, or security challenges; upload results distinguish file selection from a portal-visible success notice.
 
 ## Important boundaries
 
@@ -81,7 +81,7 @@ An operator must review provider privacy/retention terms and cost, set a server-
 
 ## Local browser agent
 
-The agent connects outbound to BidPilot with a one-time device token and opens an explicitly queued HTTPS GeM URL only after a local confirmation. It stores a persistent Chromium profile and screenshots in the current user's local application data. It reads visible page text and safe form metadata after the user confirms; it does not fill forms, upload, bypass portal security controls, execute legal declarations, or submit bids.
+The agent connects outbound to BidPilot using a revocable device token entered at launch; the agent does not persist that token. A separate short-lived, single-use transfer token protects each approved fact/document transfer. The agent stores a persistent Chromium profile and screenshots in the current user's local application data. After local confirmation it reads visible text and safe form metadata, then can fill only explicit, human-approved mappings to current human-verified Vault facts or upload an approved, tender-associated DOCX to an exact file-input label. Existing values are not overwritten. Only `.docx` uploads are supported; visible filename selection is not treated as portal acceptance, and even a portal-visible success notice is not independent verification of server-side storage. CAPTCHA, OTP, MFA, credentials, legal declarations, signatures, and final bid submission remain human-controlled. This is a guided browser-preparation slice, not a live-GeM-verified workflow.
 
 ## Testing and status
 

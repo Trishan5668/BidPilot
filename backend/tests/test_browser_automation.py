@@ -1,0 +1,214 @@
+import asyncio
+import hashlib
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import pytest
+from docx import Document
+
+from app.automation.browser_manager import BrowserSessionManager
+from app.automation.form_filler import fill_approved_fields
+from app.automation.page_inspector import inspect_visible_page
+from app.automation.security_guard import require_safe_page
+from app.automation.upload_manager import upload_approved_file
+
+_PORTAL = """<!doctype html>
+<html><head><title>Mock procurement portal</title></head>
+<body>
+  <h1>Technical bid details</h1>
+  <label for="bidder">Bidder name</label>
+  <input id="bidder" type="text" required>
+  <label for="category">Seller category</label>
+  <select id="category">
+    <option value="">Choose category</option>
+    <option value="supplier">Supplier</option>
+    <option value="service">Service provider</option>
+  </select>
+  <label for="sme">Micro enterprise</label>
+  <input id="sme" type="checkbox">
+  <label for="secret">Portal password</label>
+  <input id="secret" type="password" style="display:none">
+  <label for="annexure">Supporting annexure</label>
+  <input id="annexure" type="file">
+  <p id="filename"></p>
+  <p id="status"></p>
+  <label for="declaration">Declaration</label>
+  <input id="declaration" type="text">
+  <script>
+    if (!localStorage.getItem("session-marker")) {
+      localStorage.setItem("session-marker", "persistent");
+    }
+    document.querySelector("#annexure").addEventListener("change", event => {
+      document.querySelector("#filename").textContent =
+        event.target.files[0]?.name || "";
+      document.querySelector("#status").textContent = "Upload complete";
+    });
+  </script>
+</body></html>"""
+
+_CHALLENGE = """<!doctype html><html><body>
+<h1>Security check</h1><p>Enter one-time password to continue</p>
+<input type="password" aria-label="One-time password">
+</body></html>"""
+
+
+class MockPortalHandler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        body = _CHALLENGE if self.path == "/challenge" else _PORTAL
+        encoded = body.encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(encoded)))
+        self.end_headers()
+        self.wfile.write(encoded)
+
+    def log_message(self, _format, *_args):
+        return
+
+
+@pytest.fixture
+def mock_portal_url():
+    server = ThreadingHTTPServer(("127.0.0.1", 0), MockPortalHandler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{server.server_port}"
+    finally:
+        server.shutdown()
+        thread.join(timeout=5)
+        server.server_close()
+
+
+def test_persistent_mock_portal_form_fill_upload_and_security(tmp_path, mock_portal_url):
+    async def workflow():
+        profile = tmp_path / "browser-profile"
+        manager = BrowserSessionManager(
+            profile,
+            headless=True,
+            allow_localhost=True,
+        )
+        try:
+            page = await manager.navigate(mock_portal_url)
+            inspection = await inspect_visible_page(page)
+            controls = inspection["visible_field_metadata"]
+            labels = {field["label"]: field["type"] for field in controls}
+            assert labels["Bidder name"] == "text"
+            assert labels["Seller category"] == "select"
+            assert labels["Micro enterprise"] == "checkbox"
+            assert labels["Supporting annexure"] == "file"
+            assert "Portal password" not in labels
+
+            await page.get_by_label("Bidder name", exact=True).fill("Existing seller")
+            conflict = await fill_approved_fields(
+                page,
+                [{
+                    "label": "Bidder name",
+                    "field_type": "text",
+                    "value": "Verified seller",
+                    "source_fact_id": "mock-fact-1",
+                }],
+                allow_localhost=True,
+            )
+            assert conflict[0]["status"] == "HUMAN_APPROVAL_REQUIRED"
+            assert (
+                await page.get_by_label("Bidder name", exact=True).input_value()
+                == "Existing seller"
+            )
+            await page.get_by_label("Bidder name", exact=True).fill("")
+
+            results = await fill_approved_fields(
+                page,
+                [
+                    {
+                        "label": "Bidder name",
+                        "field_type": "text",
+                        "value": "Verified seller",
+                        "source_fact_id": "mock-fact-1",
+                    },
+                    {
+                        "label": "Seller category",
+                        "field_type": "select",
+                        "value": "Supplier",
+                        "source_fact_id": "mock-fact-2",
+                    },
+                    {
+                        "label": "Micro enterprise",
+                        "field_type": "checkbox",
+                        "value": True,
+                        "source_fact_id": "mock-fact-3",
+                    },
+                    {
+                        "label": "Declaration",
+                        "field_type": "text",
+                        "value": "I agree",
+                        "source_fact_id": "mock-fact-4",
+                    },
+                ],
+                allow_localhost=True,
+            )
+            assert [item["status"] for item in results] == [
+                "VERIFIED",
+                "VERIFIED",
+                "VERIFIED",
+                "FAILED",
+            ]
+            assert (
+                await page.get_by_label("Bidder name", exact=True).input_value()
+                == "Verified seller"
+            )
+            assert (
+                await page.get_by_label("Seller category", exact=True)
+                .locator("option:checked")
+                .inner_text()
+                == "Supplier"
+            )
+            assert await page.get_by_label("Micro enterprise", exact=True).is_checked()
+
+            approved_root = tmp_path / "approved-package"
+            approved_root.mkdir()
+            docx_path = approved_root / "approved-annexure.docx"
+            document = Document()
+            document.add_paragraph("Approved mock company evidence")
+            document.save(docx_path)
+            file_hash = hashlib.sha256(docx_path.read_bytes()).hexdigest()
+            upload = await upload_approved_file(
+                page,
+                docx_path,
+                target_label="Supporting annexure",
+                expected_sha256=file_hash,
+                approved_root=approved_root,
+                allow_localhost=True,
+            )
+            assert upload["status"] == "PORTAL_UPLOAD_VERIFIED"
+            duplicate = await upload_approved_file(
+                page,
+                docx_path,
+                target_label="Supporting annexure",
+                expected_sha256=file_hash,
+                approved_root=approved_root,
+                allow_localhost=True,
+            )
+            assert duplicate["status"] == "HUMAN_REVIEW_REQUIRED"
+
+            screenshot_path, screenshot_hash = await manager.capture_screenshot("mock-checkpoint")
+            assert screenshot_path.is_file()
+            assert len(screenshot_hash) == 64
+            assert await page.evaluate("localStorage.getItem('session-marker')") == "persistent"
+        finally:
+            await manager.close()
+
+        restarted = BrowserSessionManager(
+            profile,
+            headless=True,
+            allow_localhost=True,
+        )
+        try:
+            page = await restarted.navigate(mock_portal_url)
+            assert await page.evaluate("localStorage.getItem('session-marker')") == "persistent"
+            await restarted.navigate(f"{mock_portal_url}/challenge")
+            with pytest.raises(ValueError, match="security challenge"):
+                await require_safe_page(await restarted.active_page(), allow_localhost=True)
+        finally:
+            await restarted.close()
+
+    asyncio.run(workflow())

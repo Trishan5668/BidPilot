@@ -7,8 +7,44 @@ import {
   AgentJob,
   apiRequest,
   Company,
+  GeneratedDocument,
   Tender,
+  VaultFact,
 } from "@/lib/api";
+
+type VisibleAgentField = {
+  type: string;
+  label: string;
+  options?: string[];
+};
+
+function visibleFieldsFrom(job: AgentJob | undefined): VisibleAgentField[] {
+  const raw = job?.result?.visible_field_metadata;
+  if (!Array.isArray(raw)) return [];
+  return raw.filter(
+    (field): field is VisibleAgentField =>
+      typeof field === "object" &&
+      field !== null &&
+      typeof (field as Record<string, unknown>).label === "string" &&
+      typeof (field as Record<string, unknown>).type === "string",
+  );
+}
+
+function scalarFactValues(fact: VaultFact | undefined): [string, string][] {
+  if (!fact) return [];
+  const sources = [fact.fact_value, fact.normalized_value].filter(
+    (source): source is Record<string, unknown> => source !== null,
+  );
+  const values = new Map<string, string>();
+  for (const source of sources) {
+    for (const [key, value] of Object.entries(source)) {
+      if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") {
+        values.set(key, String(value));
+      }
+    }
+  }
+  return [...values.entries()];
+}
 
 function messageFrom(error: unknown) {
   return error instanceof Error ? error.message : "Something went wrong.";
@@ -20,8 +56,17 @@ export default function AgentWorkspace({ companies }: { companies: Company[] }) 
   const [selectedTenderId, setSelectedTenderId] = useState("");
   const [devices, setDevices] = useState<AgentDevice[]>([]);
   const [jobs, setJobs] = useState<AgentJob[]>([]);
+  const [facts, setFacts] = useState<VaultFact[]>([]);
+  const [generatedDocuments, setGeneratedDocuments] = useState<GeneratedDocument[]>([]);
   const [deviceName, setDeviceName] = useState("");
   const [registeredToken, setRegisteredToken] = useState("");
+  const [mappingLabel, setMappingLabel] = useState("");
+  const [mappingFactId, setMappingFactId] = useState("");
+  const [mappingValueKey, setMappingValueKey] = useState("");
+  const [mappingApproved, setMappingApproved] = useState(false);
+  const [uploadLabel, setUploadLabel] = useState("");
+  const [uploadDocumentId, setUploadDocumentId] = useState("");
+  const [uploadApproved, setUploadApproved] = useState(false);
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -38,7 +83,7 @@ export default function AgentWorkspace({ companies }: { companies: Company[] }) 
     setLoading(true);
     setError("");
     try {
-      const [nextDevices, nextTenders, nextJobs] = await Promise.all([
+      const [nextDevices, nextTenders, nextJobs, nextFacts, nextDocuments] = await Promise.all([
         apiRequest<AgentDevice[]>("/agent/devices"),
         companyId
           ? apiRequest<Tender[]>(`/companies/${companyId}/tenders`)
@@ -46,10 +91,18 @@ export default function AgentWorkspace({ companies }: { companies: Company[] }) 
         companyId
           ? apiRequest<AgentJob[]>(`/companies/${companyId}/agent/jobs`)
           : Promise.resolve([]),
+        companyId
+          ? apiRequest<VaultFact[]>(`/companies/${companyId}/facts?verification_status=HUMAN_VERIFIED`)
+          : Promise.resolve([]),
+        companyId
+          ? apiRequest<GeneratedDocument[]>(`/companies/${companyId}/generated-documents`)
+          : Promise.resolve([]),
       ]);
       setDevices(nextDevices);
       setTenders(nextTenders);
       setJobs(nextJobs);
+      setFacts(nextFacts);
+      setGeneratedDocuments(nextDocuments);
       setSelectedTenderId((current) =>
         nextTenders.some((tender) => tender.id === current)
           ? current
@@ -123,6 +176,108 @@ export default function AgentWorkspace({ companies }: { companies: Company[] }) 
     }
   }
 
+  const selectedTender = tenders.find((item) => item.id === selectedTenderId);
+  const latestInspection = jobs.find(
+    (job) => job.status === "completed" && Array.isArray(job.result?.visible_field_metadata),
+  );
+  const observedFields = visibleFieldsFrom(latestInspection);
+  const fillableFields = observedFields.filter((field) =>
+    ["text", "textarea", "number", "date", "select", "checkbox", "radio"].includes(field.type),
+  );
+  const uploadFields = observedFields.filter((field) => field.type === "file");
+  const selectedFact = facts.find((fact) => fact.id === mappingFactId);
+  const factValues = scalarFactValues(selectedFact);
+  const selectedDocument = generatedDocuments.find(
+    (document) =>
+      document.id === uploadDocumentId &&
+      document.status === "approved" &&
+      document.tender_id === selectedTenderId,
+  );
+
+  async function queueInspectPage() {
+    if (!companyId || !selectedTender) return;
+    setBusy(true);
+    setError("");
+    try {
+      await apiRequest<AgentJob>(
+        `/companies/${companyId}/tenders/${selectedTender.id}/agent/inspect-page`,
+        {
+          method: "POST",
+          body: JSON.stringify({ tender_id: selectedTender.id }),
+        },
+      );
+      await loadWorkspace();
+    } catch (cause) {
+      setError(messageFrom(cause));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function queueFillField() {
+    const field = fillableFields.find((item) => item.label === mappingLabel);
+    const value = factValues.find(([key]) => key === mappingValueKey)?.[1];
+    if (!companyId || !selectedTender || !field || !selectedFact || !value || !mappingApproved) return;
+    if (!window.confirm(`Approve filling “${mappingLabel}” from verified fact “${selectedFact.fact_key}” with value “${value}”? The local agent will ask for confirmation again.`)) {
+      return;
+    }
+    setBusy(true);
+    setError("");
+    try {
+      await apiRequest<AgentJob>(
+        `/companies/${companyId}/tenders/${selectedTender.id}/agent/fill-fields`,
+        {
+          method: "POST",
+          body: JSON.stringify({
+            tender_id: selectedTender.id,
+            fields: [{
+              label: mappingLabel,
+              field_type: field.type,
+              source_fact_id: selectedFact.id,
+              source_value_key: mappingValueKey,
+              human_approved: true,
+            }],
+          }),
+        },
+      );
+      setMappingApproved(false);
+      await loadWorkspace();
+    } catch (cause) {
+      setError(messageFrom(cause));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function queueApprovedUpload() {
+    if (!companyId || !selectedTender || !selectedDocument || !uploadLabel || !uploadApproved) return;
+    if (!window.confirm(`Approve uploading “${selectedDocument.title}” to the visible GeM field “${uploadLabel}”? The local agent will ask for confirmation again.`)) {
+      return;
+    }
+    setBusy(true);
+    setError("");
+    try {
+      await apiRequest<AgentJob>(
+        `/companies/${companyId}/tenders/${selectedTender.id}/agent/upload-document`,
+        {
+          method: "POST",
+          body: JSON.stringify({
+            tender_id: selectedTender.id,
+            document_id: selectedDocument.id,
+            target_label: uploadLabel,
+            human_approved: true,
+          }),
+        },
+      );
+      setUploadApproved(false);
+      await loadWorkspace();
+    } catch (cause) {
+      setError(messageFrom(cause));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function cancelJob(jobId: string) {
     if (!companyId) return;
     setBusy(true);
@@ -156,12 +311,17 @@ export default function AgentWorkspace({ companies }: { companies: Company[] }) 
           <p className="text-xs font-semibold uppercase tracking-[0.15em] text-forest">Local agent</p>
           <h1 className="mt-2 text-3xl font-semibold tracking-tight text-ink">Connect a user-controlled device.</h1>
           <p className="mt-2 max-w-3xl text-sm leading-6 text-[#78857e]">
-            The agent makes an outbound authenticated connection, asks before opening a GeM source,
-            then captures visible page text and safe form metadata for review. It cannot enter credentials,
-            fill forms, upload documents, or submit bids.
+            The agent maintains one local browser profile, captures visible page structure, and can fill
+            only exact approved fields backed by current verified Vault facts. Approved generated documents
+            can be uploaded to exact visible file inputs after confirmation. Credentials, legal declarations,
+            signatures, and final bid submission remain human-only.
           </p>
         </div>
-        <select className={`${inputClass} md:w-64`} value={companyId} onChange={(event) => setCompanyId(event.target.value)} aria-label="Select company">
+        <select className={`${inputClass} md:w-64`} value={companyId} onChange={(event) => {
+          setCompanyId(event.target.value);
+          setMappingApproved(false);
+          setUploadApproved(false);
+        }} aria-label="Select company">
           <option value="">Select a company</option>
           {companies.map((company) => <option key={company.id} value={company.id}>{company.name}</option>)}
         </select>
@@ -223,12 +383,16 @@ export default function AgentWorkspace({ companies }: { companies: Company[] }) 
         </section>
 
         <section className="rounded-xl border border-[#e8ede9] bg-white p-5 shadow-soft md:p-6">
-          <h2 className="text-sm font-semibold text-ink">Guided source actions</h2>
+          <h2 className="text-sm font-semibold text-ink">Guided GeM actions</h2>
           <p className="mt-1 text-[10px] leading-5 text-[#87938c]">
-            Queueing is an explicit user action. The local process asks for a second confirmation before opening the official source.
+            Each browser operation requires an explicit approval here and a second typed confirmation at the local agent.
           </p>
           <div className="mt-4 flex flex-col gap-2 sm:flex-row">
-            <select className={inputClass} value={selectedTenderId} onChange={(event) => setSelectedTenderId(event.target.value)}>
+            <select className={inputClass} value={selectedTenderId} onChange={(event) => {
+              setSelectedTenderId(event.target.value);
+              setMappingApproved(false);
+              setUploadApproved(false);
+            }}>
               <option value="">Select a tender</option>
               {tenders.map((tender) => <option key={tender.id} value={tender.id}>{tender.external_id} · {tender.title}</option>)}
             </select>
@@ -236,7 +400,75 @@ export default function AgentWorkspace({ companies }: { companies: Company[] }) 
               Queue source open
             </button>
           </div>
-          <button className="mt-3 text-[10px] font-semibold text-forest hover:underline" onClick={() => void loadWorkspace()} disabled={loading}>Refresh task status</button>
+          <div className="mt-3 flex flex-wrap gap-3">
+            <button className="text-[10px] font-semibold text-forest hover:underline" onClick={() => void queueInspectPage()} disabled={busy || !selectedTenderId}>Inspect current page</button>
+            <button className="text-[10px] font-semibold text-forest hover:underline" onClick={() => void loadWorkspace()} disabled={loading}>Refresh task status</button>
+          </div>
+          {!!fillableFields.length && (
+            <div className="mt-4 rounded-lg border border-[#edf1ee] p-3">
+              <p className="text-[10px] font-semibold text-ink">Map a field from verified company evidence</p>
+              <div className="mt-2 grid gap-2">
+                <select className={inputClass} aria-label="Visible GeM field" value={mappingLabel} onChange={(event) => {
+                  setMappingLabel(event.target.value);
+                  setMappingApproved(false);
+                }}>
+                  <option value="">Select an exact visible field label</option>
+                  {fillableFields.map((field) => <option key={`${field.type}:${field.label}`} value={field.label}>{field.label} · {field.type}</option>)}
+                </select>
+                <select className={inputClass} aria-label="Verified company fact" value={mappingFactId} onChange={(event) => {
+                  const fact = facts.find((item) => item.id === event.target.value);
+                  setMappingFactId(event.target.value);
+                  setMappingValueKey(scalarFactValues(fact)[0]?.[0] ?? "");
+                  setMappingApproved(false);
+                }}>
+                  <option value="">Select a human-verified Vault fact</option>
+                  {facts.map((fact) => <option key={fact.id} value={fact.id}>{fact.fact_key} · {fact.supporting_text?.slice(0, 100) ?? fact.id}</option>)}
+                </select>
+                <select className={inputClass} aria-label="Verified fact value" value={mappingValueKey} onChange={(event) => {
+                  setMappingValueKey(event.target.value);
+                  setMappingApproved(false);
+                }}>
+                  <option value="">Select an exact source value</option>
+                  {factValues.map(([key, value]) => <option key={key} value={key}>{key}: {value.slice(0, 120)}</option>)}
+                </select>
+                <label className="flex items-start gap-2 text-[10px] leading-4 text-[#68766e]">
+                  <input type="checkbox" checked={mappingApproved} onChange={(event) => setMappingApproved(event.target.checked)} />
+                  I approve this exact field mapping and verified source value.
+                </label>
+                <button className="rounded-lg border border-[#dfe8e1] px-3 py-2 text-xs font-semibold text-forest disabled:opacity-50" onClick={() => void queueFillField()} disabled={busy || !mappingApproved || !mappingLabel || !mappingFactId || !mappingValueKey}>
+                  Queue approved field fill
+                </button>
+              </div>
+            </div>
+          )}
+          {!!uploadFields.length && (
+            <div className="mt-3 rounded-lg border border-[#edf1ee] p-3">
+              <p className="text-[10px] font-semibold text-ink">Upload an approved tender document</p>
+              <div className="mt-2 grid gap-2">
+                <select className={inputClass} aria-label="Visible document upload field" value={uploadLabel} onChange={(event) => {
+                  setUploadLabel(event.target.value);
+                  setUploadApproved(false);
+                }}>
+                  <option value="">Select exact visible file input label</option>
+                  {uploadFields.map((field) => <option key={field.label} value={field.label}>{field.label}</option>)}
+                </select>
+                <select className={inputClass} aria-label="Approved generated tender document" value={uploadDocumentId} onChange={(event) => {
+                  setUploadDocumentId(event.target.value);
+                  setUploadApproved(false);
+                }}>
+                  <option value="">Select approved document for this tender</option>
+                  {generatedDocuments.filter((document) => document.status === "approved" && document.tender_id === selectedTenderId).map((document) => <option key={document.id} value={document.id}>{document.title}</option>)}
+                </select>
+                <label className="flex items-start gap-2 text-[10px] leading-4 text-[#68766e]">
+                  <input type="checkbox" checked={uploadApproved} onChange={(event) => setUploadApproved(event.target.checked)} />
+                  I approve uploading this document to this exact GeM field.
+                </label>
+                <button className="rounded-lg border border-[#dfe8e1] px-3 py-2 text-xs font-semibold text-forest disabled:opacity-50" onClick={() => void queueApprovedUpload()} disabled={busy || !uploadApproved || !uploadLabel || !selectedDocument}>
+                  Queue approved document upload
+                </button>
+              </div>
+            </div>
+          )}
           <div className="mt-3 space-y-2">
             {jobs.map((job) => (
               <div key={job.id} className="flex items-center justify-between gap-3 rounded-lg border border-[#edf1ee] p-3">
@@ -276,6 +508,20 @@ export default function AgentWorkspace({ companies }: { companies: Company[] }) 
                           </pre>
                         </details>
                       )}
+                      {Array.isArray(job.result.field_results) && (
+                        <div className="space-y-1 text-[9px] text-[#65736c]">
+                          {(job.result.field_results as Record<string, unknown>[]).map((field, index) => (
+                            <p key={`${String(field.label)}-${index}`}>
+                              {String(field.label)} · {String(field.status)} · {String(field.message)}
+                            </p>
+                          ))}
+                        </div>
+                      )}
+                      {typeof job.result.upload === "object" && job.result.upload !== null && (
+                        <p className="text-[9px] text-[#65736c]">
+                          Upload result: {String((job.result.upload as Record<string, unknown>).status)} · {String((job.result.upload as Record<string, unknown>).message)}
+                        </p>
+                      )}
                       {typeof job.result.screenshot_sha256 === "string" && (
                         <p className="break-all text-[8px] text-[#87938c]">
                           Screenshot remains on this device · SHA-256 {job.result.screenshot_sha256}
@@ -289,7 +535,7 @@ export default function AgentWorkspace({ companies }: { companies: Company[] }) 
             {!jobs.length && <p className="text-xs text-[#87938c]">No guided agent tasks for this company.</p>}
           </div>
           <p className="mt-4 border-t border-[#edf1ee] pt-3 text-[9px] leading-4 text-[#9aa49e]">
-            Only confirmed HTTPS GeM pages can be opened and read. Credentials stay in the local browser profile. CAPTCHA, OTP, MFA, digital signatures, uploads, legal declarations, and final submissions are never automated.
+            Only official HTTPS GeM pages are allowed. CAPTCHA, OTP, MFA, login challenges, signing, declarations, attestations, and final submission are never automated. “Upload accepted by page” means the filename is visible; “portal upload verified” means a page success notice was seen, not that server-side storage was independently verified.
           </p>
         </section>
       </div>

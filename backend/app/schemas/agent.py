@@ -1,5 +1,5 @@
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -32,6 +32,51 @@ class AgentDeviceRegistered(AgentDeviceRead):
 
 class OpenTenderSourceRequest(BaseModel):
     tender_id: str
+
+
+class AgentInspectPageRequest(BaseModel):
+    tender_id: str
+
+
+class AgentFieldMappingRequest(BaseModel):
+    label: str = Field(min_length=1, max_length=120)
+    field_type: Literal["text", "textarea", "number", "date", "select", "checkbox", "radio"]
+    source_fact_id: str = Field(min_length=1, max_length=36)
+    source_value_key: str = Field(min_length=1, max_length=80)
+    human_approved: Literal[True]
+
+    model_config = ConfigDict(extra="forbid")
+
+    @field_validator("label")
+    @classmethod
+    def normalize_label(cls, value: str) -> str:
+        normalized = value.strip()
+        if not normalized:
+            raise ValueError("A visible field label is required")
+        return normalized
+
+class AgentFillFieldsRequest(BaseModel):
+    tender_id: str
+    fields: list[AgentFieldMappingRequest] = Field(min_length=1, max_length=20)
+
+    model_config = ConfigDict(extra="forbid")
+
+
+class AgentUploadDocumentRequest(BaseModel):
+    tender_id: str
+    document_id: str
+    target_label: str = Field(min_length=1, max_length=120)
+    human_approved: Literal[True]
+
+    model_config = ConfigDict(extra="forbid")
+
+    @field_validator("target_label")
+    @classmethod
+    def normalize_target_label(cls, value: str) -> str:
+        normalized = value.strip()
+        if not normalized:
+            raise ValueError("A visible upload field label is required")
+        return normalized
 
 
 class AutomationJobRead(BaseModel):
