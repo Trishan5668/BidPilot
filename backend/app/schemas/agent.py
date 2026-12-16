@@ -79,6 +79,32 @@ class AgentUploadDocumentRequest(BaseModel):
         return normalized
 
 
+class FinalSubmissionAuthorizationRequest(BaseModel):
+    tender_id: str = Field(min_length=1, max_length=36)
+    package_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+    inspection_job_id: str = Field(min_length=1, max_length=36)
+    submit_button_label: str = Field(min_length=1, max_length=120)
+    human_authorized: Literal[True]
+
+    model_config = ConfigDict(extra="forbid")
+
+    @field_validator("submit_button_label")
+    @classmethod
+    def normalize_submit_button_label(cls, value: str) -> str:
+        normalized = value.strip()
+        if not normalized:
+            raise ValueError("The inspected final submission control is required")
+        return normalized
+
+
+class SubmissionPreflightRequest(BaseModel):
+    package_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+    review_state_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+    current_url: str = Field(min_length=1, max_length=2_048)
+
+    model_config = ConfigDict(extra="forbid")
+
+
 class AutomationJobRead(BaseModel):
     id: str
     company_id: str

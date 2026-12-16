@@ -35,24 +35,23 @@ PDF merger tests cover valid and corrupt/encrypted inputs, page counts, page-ran
 
 The offline bid-workflow integration test uses the supplied searchable GeM tender PDF and Annexure 1–12 DOCX with explicitly labeled mock company evidence. It checks exact source-quote/page traceability, current eligibility evidence, declaration review, sample seller identity removal, output opening, exact ZIP members, and cross-company rejection. It does not call Gemini, OCR, or GeM.
 
-Local-agent tests cover page-content status, visible form-metadata filtering, security challenge detection, typed action allowlisting, GeM URL validation, device credentials/revocation, job lifecycle, and interrupted-task recovery. Browser automation tests exercise a persistent Chromium context against a local mock portal, including exact-label inspection/fill, conflict and declaration blocking, security challenges, approved DOCX selection, visible success evidence, and one-time transfer restrictions. API tests cover company-scoped human-verified fact mapping and approved-document transfer, replay rejection, and stale-document invalidation.
+Local-agent tests cover visible page status/values, declaration review-only metadata, security challenge detection, typed final-submit allowlisting, acknowledgement/outcome classification, GeM URL validation, device credentials/revocation, job lifecycle, and interrupted-task recovery. Browser automation tests exercise a persistent Chromium context against a local mock portal, including exact-label inspection/fill, declaration blocking, approved DOCX selection, portal-visible upload notices, exact final-control inspection, synthetic acknowledgement, and persistent profiles. API tests cover company-scoped fact/document transfer, package hash/source-version revalidation, exact authorization audit scope, duplicate-attempt rejection, and single-use final-action preflight.
 
 There is no standalone frontend component-test runner. TypeScript validation and the production Next.js static build are run; API workflows are tested with FastAPI's in-process client and isolated SQLite database.
 
-## Verification recorded for the PDF merger slice
+## Verification record
 
-- Backend: `python -m pytest -q` — **74 passed**.
-- Focused PDF merger tests — **14 passed**, covering service and authenticated API behavior.
-- Python: `python -m compileall -q app migrations tests` — passed.
-- Targeted Ruff checks on the PDF merger route, schema, service, tests, and router registration — passed. The repository-wide Ruff run reports 95 existing findings across the backend, including legacy line-length/import-style violations; those unrelated files were not changed to avoid expanding scope.
-- Frontend: `npm run typecheck` and `npm run build` — passed; build produced the static export.
-- No database schema changes or additional dependencies were introduced for PDF merging. No paid integrations were called.
+- Full backend suite: `python -m pytest -ra` — **75 passed**, with 3 deprecation warnings (258.37 seconds).
+- Final local-agent verification: `python -m pytest tests\test_local_agent.py -q` — **7 passed**, including mismatched bid-version/package-hash rejection.
+- `python -m compileall -q app migrations tests` passed. Ruff passed for the changed backend modules and tests with `E501` ignored.
+- Frontend `npm run typecheck` and `npm run build` both passed. No standalone frontend component-test runner is configured.
+- The package/authorization slice adds no database migration and invokes no paid integration.
 - DOCX tests assert structural and formatting invariants, not rendered pixel comparison. LibreOffice was not available for automated DOCX rendering in this environment; human visual inspection remains required.
 
 ## Verification boundaries
 
 - The integration test is offline and uses mock company facts. It is not a real tender submission or hosted-system test.
 - Gemini and Tesseract have historical real-integration smoke-test results documented in [IMPLEMENTATION_STATUS.md](./IMPLEMENTATION_STATUS.md); they were not called during this test run.
-- Browser filling/upload was exercised only against a local mock portal. No live GeM login/session, portal upload, CAPTCHA/OTP/MFA interaction, legal declaration execution, final submission, or legally valid signature was tested or automated.
+- Browser filling/upload and a synthetic mock acknowledgement are exercised only against a local mock portal. Package-bound authorization and preflight are API-tested. No live GeM login/session, real portal-side upload persistence, live final submission, CAPTCHA/OTP/MFA handling, DSC action, or legally valid signature was tested.
 - PDF merge verification uses generated local PDFs and an isolated SQLite API test database. It does not establish preservation of every PDF vendor extension, annotation type, interactive form, bookmark, or digital signature.
 - Tauri native packaging and hosted PostgreSQL were not verified in this run.

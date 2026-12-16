@@ -3,6 +3,7 @@ import os
 import uuid
 from datetime import UTC, datetime
 from pathlib import Path
+from urllib.parse import urlsplit, urlunsplit
 
 from playwright.async_api import BrowserContext, Page, Playwright, async_playwright
 
@@ -118,9 +119,12 @@ class BrowserSessionManager:
     async def state(self) -> dict[str, object]:
         page = await self.active_page()
         context = await self.start()
+        parsed_url = urlsplit(page.url)
         return {
             "running": self.running,
-            "current_url": page.url[:2_048],
+            "current_url": urlunsplit(
+                (parsed_url.scheme, parsed_url.netloc, parsed_url.path, "", "")
+            )[:2_048],
             "page_title": (await page.title())[:500],
             "open_tab_count": len([item for item in context.pages if not item.is_closed()]),
         }

@@ -48,8 +48,11 @@ from app.schemas.agent import (
     AgentInspectPageRequest,
     AgentUploadDocumentRequest,
     AutomationJobRead,
+    FinalSubmissionAuthorizationRequest,
     OpenTenderSourceRequest,
+    SubmissionPreflightRequest,
 )
+from app.services.bid_package import verify_bid_package_snapshot
 from app.services.eligibility import is_current_verified_fact
 from app.services.storage import StorageObjectNotFound, StorageUnavailable, get_storage
 
@@ -593,6 +596,385 @@ def queue_upload_document_job(
     )
 
 
+@router.post(
+    "/companies/{company_id}/tenders/{tender_id}/agent/authorize-final-submission",
+    response_model=AutomationJobRead,
+    status_code=status.HTTP_201_CREATED,
+)
+def authorize_final_submission(
+    company_id: str,
+    tender_id: str,
+    payload: FinalSubmissionAuthorizationRequest,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> AutomationJob:
+    _require_company(db, company_id, user, WRITE_ROLES)
+    if payload.tender_id != tender_id:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Tender identifier mismatch")
+    tender = (
+        db.query(Tender)
+        .filter_by(id=tender_id, company_id=company_id)
+        .with_for_update()
+        .one_or_none()
+    )
+    if tender is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Tender not found")
+
+    package_audit = (
+        db.query(AuditLog)
+        .filter_by(
+            company_id=company_id,
+            action="bid_package.downloaded",
+            resource_type="tender",
+            resource_id=tender_id,
+        )
+        .order_by(AuditLog.created_at.desc())
+        .first()
+    )
+    if (
+        package_audit is None
+        or not isinstance(package_audit.details, dict)
+        or package_audit.details.get("package_sha256") != payload.package_sha256
+        or not verify_bid_package_snapshot(
+            db,
+            company_id=company_id,
+            tender=tender,
+            details=package_audit.details,
+        )
+    ):
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            "The reviewed bid package is missing, stale, or no longer matches its source evidence.",
+        )
+
+    inspection = (
+        db.query(AutomationJob)
+        .filter_by(
+            id=payload.inspection_job_id,
+            company_id=company_id,
+            kind="inspect_current_page",
+            status="completed",
+        )
+        .one_or_none()
+    )
+    result = inspection.result if inspection and isinstance(inspection.result, dict) else {}
+    visible_buttons = result.get("visible_final_action_buttons")
+    latest_inspections = (
+        db.query(AutomationJob)
+        .filter_by(
+            company_id=company_id,
+            kind="inspect_current_page",
+            status="completed",
+        )
+        .order_by(AutomationJob.created_at.desc())
+        .limit(100)
+        .all()
+    )
+    latest_inspection_for_tender = next(
+        (
+            candidate
+            for candidate in latest_inspections
+            if candidate.payload.get("tender_id") == tender_id
+        ),
+        None,
+    )
+    if (
+        inspection is None
+        or latest_inspection_for_tender is None
+        or latest_inspection_for_tender.id != inspection.id
+        or inspection.payload.get("tender_id") != tender_id
+        or inspection.created_at < package_audit.created_at
+        or result.get("tender_identity_verified") is not True
+        or not _official_tender_url(result.get("current_url"))
+        or not re.fullmatch(
+            r"[a-f0-9]{64}",
+            str(result.get("review_state_sha256", "")),
+        )
+        or not isinstance(visible_buttons, list)
+        or payload.submit_button_label not in visible_buttons
+    ):
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            "A fresh verified inspection of this tender and its exact final control is required.",
+        )
+
+    company_jobs = (
+        db.query(AutomationJob)
+        .filter_by(company_id=company_id)
+        .all()
+    )
+    if any(
+        job.kind in {
+            "open_tender_source",
+            "fill_approved_fields",
+            "upload_approved_document",
+        }
+        and job.payload.get("tender_id") == tender_id
+        and job.created_at > inspection.created_at
+        and job.status != "cancelled"
+        for job in company_jobs
+    ):
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            (
+                "The inspected portal state is stale because a navigation, field, "
+                "or upload action was queued afterward."
+            ),
+        )
+
+    previous_submissions = [
+        job
+        for job in company_jobs
+        if job.kind == "submit_authorized_bid"
+        and job.payload.get("tender_id") == tender_id
+        and (
+            job.status in {"queued", "in_progress", "interrupted"}
+            or (
+                isinstance(job.checkpoint, dict)
+                and job.checkpoint.get("submission_attempt_started") is True
+            )
+            or (
+                isinstance(job.result, dict)
+                and job.result.get("submission_status")
+                in {
+                    "SUBMITTED_AND_VERIFIED",
+                    "SUBMISSION_ATTEMPTED_UNVERIFIED",
+                    "SUBMISSION_FAILED",
+                }
+            )
+        )
+    ]
+    if previous_submissions:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            (
+                "A final submission job already exists or may have reached GeM; "
+                "inspect portal status before any recovery."
+            ),
+        )
+    waiting_jobs = [
+        job
+        for job in company_jobs
+        if job.kind == "submit_authorized_bid"
+        and job.payload.get("tender_id") == tender_id
+        and job.status == "completed"
+        and isinstance(job.result, dict)
+        and job.result.get("submission_status") == "WAITING_FOR_USER_AUTHENTICATION"
+    ]
+    if waiting_jobs and any(
+        inspection.created_at <= waiting_job.completed_at
+        for waiting_job in waiting_jobs
+        if waiting_job.completed_at is not None
+    ):
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            "Reinspect the tender after completing local authentication before resuming.",
+        )
+
+    job_id = new_id()
+    authorization_event_id = new_id()
+    job = AutomationJob(
+        id=job_id,
+        company_id=company_id,
+        created_by=user.id,
+        kind="submit_authorized_bid",
+        status="queued",
+        checkpoint={"step": "queued", "authorization_event_id": authorization_event_id},
+        payload={
+            "action": "submit_authorized_bid",
+            "tender_id": tender.id,
+            "tender_title": tender.title,
+            "tender_external_id": tender.external_id,
+            "bid_version": f"sha256:{payload.package_sha256}",
+            "package_sha256": payload.package_sha256,
+            "inspection_job_id": inspection.id,
+            "submit_button_label": payload.submit_button_label,
+        },
+    )
+    db.add(job)
+    db.add(
+        AuditLog(
+            id=authorization_event_id,
+            user_id=user.id,
+            company_id=company_id,
+            action="bid_submission.final_authorized",
+            resource_type="tender",
+            resource_id=tender_id,
+            details={
+                "automation_job_id": job_id,
+                "bid_version": f"sha256:{payload.package_sha256}",
+                "package_sha256": payload.package_sha256,
+                "inspection_job_id": inspection.id,
+                "submit_button_label": payload.submit_button_label,
+            },
+        )
+    )
+    db.add(
+        AuditLog(
+            user_id=user.id,
+            company_id=company_id,
+            action="agent_job.queued",
+            resource_type="automation_job",
+            resource_id=job_id,
+            details={"kind": job.kind, "tender_id": tender.id},
+        )
+    )
+    db.commit()
+    db.refresh(job)
+    return job
+
+
+@router.post("/agent/jobs/{job_id}/submission-preflight")
+def verify_submission_preflight(
+    job_id: str,
+    payload: SubmissionPreflightRequest,
+    authorization: str | None = Header(default=None),
+    db: Session = Depends(get_db),
+) -> dict[str, object]:
+    job = _assigned_transfer_job(
+        db,
+        job_id=job_id,
+        expected_kind="submit_authorized_bid",
+        authorization=authorization,
+    )
+    tender_id = job.payload.get("tender_id")
+    package_hash = job.payload.get("package_sha256")
+    if (
+        not isinstance(tender_id, str)
+        or not isinstance(package_hash, str)
+        or payload.package_sha256 != package_hash
+        or job.payload.get("bid_version") != f"sha256:{package_hash}"
+    ):
+        raise HTTPException(status.HTTP_409_CONFLICT, "The final authorization is invalid.")
+    tender = (
+        db.query(Tender)
+        .filter_by(id=tender_id, company_id=job.company_id)
+        .one_or_none()
+    )
+    package_audit = (
+        db.query(AuditLog)
+        .filter_by(
+            company_id=job.company_id,
+            action="bid_package.downloaded",
+            resource_type="tender",
+            resource_id=tender_id,
+        )
+        .order_by(AuditLog.created_at.desc())
+        .first()
+    )
+    if (
+        tender is None
+        or package_audit is None
+        or not isinstance(package_audit.details, dict)
+        or package_audit.details.get("package_sha256") != package_hash
+        or not verify_bid_package_snapshot(
+            db,
+            company_id=job.company_id or "",
+            tender=tender,
+            details=package_audit.details,
+        )
+    ):
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            "The authorized bid package changed; final submission is blocked.",
+        )
+    inspection = db.get(AutomationJob, job.payload.get("inspection_job_id"))
+    recent_inspections = (
+        db.query(AutomationJob)
+        .filter_by(
+            company_id=job.company_id,
+            kind="inspect_current_page",
+            status="completed",
+        )
+        .order_by(AutomationJob.created_at.desc())
+        .limit(100)
+        .all()
+    )
+    latest_inspection_for_tender = next(
+        (
+            candidate
+            for candidate in recent_inspections
+            if candidate.payload.get("tender_id") == tender_id
+        ),
+        None,
+    )
+    inspection_result = (
+        inspection.result
+        if inspection is not None and isinstance(inspection.result, dict)
+        else {}
+    )
+    visible_buttons = inspection_result.get("visible_final_action_buttons")
+    if (
+        inspection is None
+        or latest_inspection_for_tender is None
+        or latest_inspection_for_tender.id != inspection.id
+        or inspection.company_id != job.company_id
+        or inspection.kind != "inspect_current_page"
+        or inspection.status != "completed"
+        or inspection.payload.get("tender_id") != tender_id
+        or not _official_tender_url(inspection_result.get("current_url"))
+        or not re.fullmatch(
+            r"[a-f0-9]{64}",
+            str(inspection_result.get("review_state_sha256", "")),
+        )
+        or not isinstance(visible_buttons, list)
+        or job.payload.get("submit_button_label") not in visible_buttons
+        or payload.review_state_sha256
+        != inspection_result.get("review_state_sha256")
+        or payload.current_url != inspection_result.get("current_url")
+    ):
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            "The final authorization's page inspection is no longer available.",
+        )
+    later_mutation = (
+        db.query(AutomationJob)
+        .filter_by(company_id=job.company_id)
+        .all()
+    )
+    if any(
+        candidate.kind in {
+            "open_tender_source",
+            "fill_approved_fields",
+            "upload_approved_document",
+        }
+        and candidate.payload.get("tender_id") == tender_id
+        and candidate.created_at > inspection.created_at
+        and candidate.status != "cancelled"
+        for candidate in later_mutation
+    ):
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            "A navigation, field, or upload action changed the bid after authorization.",
+        )
+
+    job.checkpoint = {
+        **(job.checkpoint if isinstance(job.checkpoint, dict) else {}),
+        "step": "submission_attempt_started",
+        "submission_attempt_started": True,
+        "submission_attempt_started_at": utc_now().isoformat(),
+    }
+    db.add(
+        AuditLog(
+            user_id=job.created_by,
+            company_id=job.company_id,
+            action="bid_submission.attempt_started",
+            resource_type="automation_job",
+            resource_id=job.id,
+            details={"package_sha256": package_hash, "tender_id": tender_id},
+        )
+    )
+    db.commit()
+    return {
+        "package_sha256": package_hash,
+        "bid_version": job.payload.get("bid_version"),
+        "submit_button_label": job.payload.get("submit_button_label"),
+        "inspection_state_sha256": inspection_result["review_state_sha256"],
+        "inspection_url": inspection_result["current_url"],
+        "submission_attempt_started": True,
+    }
+
+
 @router.get("/agent/jobs/{job_id}/fields")
 def download_approved_field_values(
     job_id: str,
@@ -890,7 +1272,11 @@ async def connect_local_agent(websocket: WebSocket) -> None:
                     "leased_at": utc_now().isoformat(),
                 }
                 transfer_token = None
-                if job.kind in {"fill_approved_fields", "upload_approved_document"}:
+                if job.kind in {
+                    "fill_approved_fields",
+                    "upload_approved_document",
+                    "submit_authorized_bid",
+                }:
                     transfer_token = secrets.token_urlsafe(32)
                     checkpoint.update(
                         {
@@ -962,6 +1348,8 @@ async def connect_local_agent(websocket: WebSocket) -> None:
                 )
                 continue
 
+            if message_type in {"complete", "fail"}:
+                db.refresh(job)
             if message_type == "checkpoint":
                 checkpoint = message.get("checkpoint")
                 if not isinstance(checkpoint, dict) or not _safe_message_size(checkpoint):
@@ -993,10 +1381,34 @@ async def connect_local_agent(websocket: WebSocket) -> None:
                         {"type": "error", "message": "Invalid failure message"}
                     )
                     continue
-                job.result = {"message": message_text[:1000]}
+                failure_result: dict[str, object] = {"message": message_text[:1000]}
+                if (
+                    job.kind == "submit_authorized_bid"
+                    and isinstance(job.checkpoint, dict)
+                    and job.checkpoint.get("submission_attempt_started") is True
+                ):
+                    failure_result["submission_status"] = "SUBMISSION_ATTEMPTED_UNVERIFIED"
+                job.result = failure_result
                 job.status = "failed"
             job.completed_at = utc_now()
             job.updated_at = utc_now()
+            audit_details: dict[str, object] = {"device_id": device.id}
+            if job.kind == "submit_authorized_bid":
+                audit_details.update(
+                    {
+                        "package_sha256": job.payload.get("package_sha256"),
+                        "submission_status": (
+                            job.result.get("submission_status")
+                            if isinstance(job.result, dict)
+                            else None
+                        ),
+                        "submission_reference": (
+                            job.result.get("submission_reference")
+                            if isinstance(job.result, dict)
+                            else None
+                        ),
+                    }
+                )
             db.add(
                 AuditLog(
                     user_id=agent_user.id,
@@ -1004,7 +1416,7 @@ async def connect_local_agent(websocket: WebSocket) -> None:
                     action=f"agent_job.{job.status}",
                     resource_type="automation_job",
                     resource_id=job.id,
-                    details={"device_id": device.id},
+                    details=audit_details,
                 )
             )
             db.commit()

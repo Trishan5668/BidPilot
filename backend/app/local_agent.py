@@ -10,13 +10,14 @@ from urllib.parse import urlsplit, urlunsplit
 
 import httpx
 import websockets
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 from websockets.exceptions import ConnectionClosed
 
 from app.automation.browser_manager import BrowserSessionManager, default_profile_directory
 from app.automation.form_filler import fill_approved_fields
 from app.automation.page_inspector import inspect_visible_page
 from app.automation.security_guard import (
+    is_blocked_field_label,
     is_official_gem_url,
     require_safe_page,
 )
@@ -103,11 +104,56 @@ class UploadApprovedDocumentJob(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
 
+class SubmitAuthorizedBidPayload(BaseModel):
+    action: Literal["submit_authorized_bid"]
+    tender_id: str
+    tender_title: str
+    tender_external_id: str
+    package_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+    bid_version: str = Field(min_length=71, max_length=71)
+    inspection_job_id: str
+    submit_button_label: str = Field(min_length=1, max_length=120)
+
+    model_config = ConfigDict(extra="forbid")
+
+    @field_validator("submit_button_label")
+    @classmethod
+    def allow_known_submit_control(cls, value: str) -> str:
+        normalized = value.strip()
+        if normalized.casefold() not in {
+            "submit bid",
+            "submit final bid",
+            "final submit",
+        }:
+            raise ValueError("The final action label is not allowlisted")
+        return normalized
+
+    @field_validator("bid_version")
+    @classmethod
+    def bind_bid_version_to_package_hash(cls, value: str, info) -> str:
+        if not re.fullmatch(r"sha256:[a-f0-9]{64}", value):
+            raise ValueError("The bid version must be bound to a package SHA-256.")
+        package_hash = info.data.get("package_sha256")
+        if package_hash is not None and value != f"sha256:{package_hash}":
+            raise ValueError("The bid version does not match the authorized package hash.")
+        return value
+
+
+class SubmitAuthorizedBidJob(BaseModel):
+    id: str
+    kind: Literal["submit_authorized_bid"]
+    transfer_token: str = Field(min_length=40, max_length=128)
+    payload: SubmitAuthorizedBidPayload
+
+    model_config = ConfigDict(extra="ignore")
+
+
 AgentJob = (
     OpenTenderSourceJob
     | InspectCurrentPageJob
     | FillApprovedFieldsJob
     | UploadApprovedDocumentJob
+    | SubmitAuthorizedBidJob
 )
 
 
@@ -133,18 +179,22 @@ def _safe_field_metadata(raw_fields: object) -> list[dict[str, object]]:
         options = field.get("options", [])
         if not isinstance(options, list):
             options = []
-        safe_fields.append(
-            {
-                "type": kind,
-                "label": label,
-                "required": bool(field.get("required", False)),
-                "options": [
-                    item.strip()[:100]
-                    for item in options[:15]
-                    if isinstance(item, str) and item.strip()
-                ],
-            }
-        )
+        metadata: dict[str, object] = {
+            "type": kind,
+            "label": label,
+            "required": bool(field.get("required", False)),
+            "options": [
+                item.strip()[:100]
+                for item in options[:15]
+                if isinstance(item, str) and item.strip()
+            ],
+        }
+        if field.get("review_only") is True or is_blocked_field_label(label):
+            metadata["review_only"] = True
+        value = field.get("value")
+        if isinstance(value, (str, bool)):
+            metadata["value"] = value
+        safe_fields.append(metadata)
         if len(safe_fields) >= 30:
             break
     return safe_fields
@@ -188,11 +238,62 @@ def _official_url(value: object) -> bool:
     return is_official_gem_url(value)
 
 
+def _safe_page_url(value: str) -> str:
+    parsed = urlsplit(value)
+    return urlunsplit(
+        (parsed.scheme, parsed.netloc, parsed.path, "", "")
+    )[:2_048]
+
+
 def _read_message(message: str | bytes) -> dict[str, object]:
     decoded = json.loads(message)
     if not isinstance(decoded, dict):
         raise RuntimeError("The BidPilot server returned an invalid message.")
     return decoded
+
+
+def _submission_outcome(
+    visible_text: str,
+    dialog_evidence: list[dict[str, str]],
+) -> tuple[str, str | None]:
+    acknowledgement = re.search(
+        r"(?:acknowledg(?:e)?ment(?:\s*(?:no|number|id))?|"
+        r"submission\s*reference|bid\s*reference)\s*[:#-]?\s*"
+        r"([A-Z0-9][A-Z0-9/-]{3,})",
+        visible_text,
+        re.I,
+    )
+    success = bool(
+        re.search(
+            r"bid\s+(?:has\s+been\s+)?submitted\s+successfully|"
+            r"submission\s+successful|successfully\s+submitted",
+            visible_text,
+            re.I,
+        )
+    )
+    failure = bool(
+        re.search(
+            r"submission\s+failed|bid\s+was\s+not\s+submitted|unable\s+to\s+submit",
+            visible_text,
+            re.I,
+        )
+    )
+    challenge_text = " ".join(
+        [visible_text, *(item["text"] for item in dialog_evidence)]
+    )
+    if re.search(
+        r"digital signature|\bdsc\b|sign with|physical token|\bpin\b",
+        challenge_text,
+        re.I,
+    ):
+        return "WAITING_FOR_DSC_ACTION", None
+    if re.search(r"captcha|\botp\b|\bmfa\b|one.time password", challenge_text, re.I):
+        return "WAITING_FOR_USER_AUTHENTICATION", None
+    if success and acknowledgement:
+        return "SUBMITTED_AND_VERIFIED", acknowledgement.group(1)
+    if failure:
+        return "SUBMISSION_FAILED", acknowledgement.group(1) if acknowledgement else None
+    return "SUBMISSION_ATTEMPTED_UNVERIFIED", acknowledgement.group(1) if acknowledgement else None
 
 
 def _agent_http_base(endpoint: str) -> str:
@@ -209,6 +310,9 @@ async def _fetch_agent_json(
     transfer_token: str,
     job_id: str,
     resource: str,
+    *,
+    method: str = "GET",
+    payload: dict[str, object] | None = None,
 ) -> dict[str, object]:
     url = f"{_agent_http_base(endpoint)}/agent/jobs/{job_id}/{resource}"
     async with httpx.AsyncClient(
@@ -216,9 +320,11 @@ async def _fetch_agent_json(
         follow_redirects=False,
         trust_env=False,
     ) as client:
-        response = await client.get(
+        response = await client.request(
+            method,
             url,
             headers={"Authorization": f"Bearer {transfer_token}"},
+            json=payload,
         )
         response.raise_for_status()
         result = response.json()
@@ -305,8 +411,9 @@ async def _verify_current_tender(
     *,
     tender_title: str,
     tender_external_id: str,
+    allow_localhost: bool = False,
 ) -> None:
-    await require_safe_page(page)
+    await require_safe_page(page, allow_localhost=allow_localhost)
     page_details = await inspect_visible_page(page)
     page_identity = re.sub(
         r"\s+",
@@ -338,6 +445,35 @@ async def _verify_current_tender(
         raise ValueError("The current page could not be confirmed as the selected tender.")
 
 
+async def _tender_identity_is_visible(
+    page,
+    *,
+    tender_title: str,
+    tender_external_id: str,
+    allow_localhost: bool = False,
+) -> bool:
+    await require_safe_page(page, allow_localhost=allow_localhost)
+    page_details = await inspect_visible_page(page)
+    page_identity = re.sub(
+        r"\s+",
+        " ",
+        " ".join(
+            [
+                page.url,
+                str(page_details["page_title"]),
+                str(page_details["visible_text"]),
+            ]
+        ),
+    ).casefold()
+    return (
+        tender_external_id.casefold() in page_identity
+        or (
+            len(tender_title.strip()) >= 8
+            and tender_title.strip().casefold() in page_identity
+        )
+    )
+
+
 async def _execute_job(
     raw_job: object,
     manager: BrowserSessionManager,
@@ -353,16 +489,10 @@ async def _execute_job(
             job: AgentJob = OpenTenderSourceJob.model_validate(raw_job)
             if not _official_url(job.payload.url):
                 raise ValueError("The task URL is not an allowed HTTPS GeM host.")
-            if not await _confirm_local(
-                f"\nOpen {job.payload.tender_title} in your persistent browser? Type 'open': ",
-                "open",
-            ):
-                raise ValueError("The local user cancelled the browser-open request.")
             page = await manager.navigate(job.payload.url)
             result = await _capture_result(manager, label=f"open-{job.id}")
             result["title"] = (await page.title())[:500]
-            result["final_url"] = page.url
-            result["local_user_confirmed"] = True
+            result["final_url"] = _safe_page_url(page.url)
             return result, {
                 "id": job.payload.tender_id,
                 "title": job.payload.tender_title,
@@ -374,19 +504,15 @@ async def _execute_job(
                 raise ValueError(
                     "Open the selected tender in this agent session before inspecting it."
                 )
-            if not await _confirm_local(
-                "Capture the currently visible GeM page structure? Type 'inspect': ",
-                "inspect",
-            ):
-                raise ValueError("The local user cancelled page inspection.")
             page = await manager.active_page()
-            await _verify_current_tender(
+            identity_verified = await _tender_identity_is_visible(
                 page,
                 tender_title=job.payload.tender_title,
                 tender_external_id=job.payload.tender_external_id,
+                allow_localhost=manager.allow_localhost,
             )
             result = await _capture_result(manager, label=f"inspect-{job.id}")
-            result["local_user_confirmed"] = True
+            result["tender_identity_verified"] = identity_verified
             return result, active_tender
         if kind == "fill_approved_fields":
             job = FillApprovedFieldsJob.model_validate(raw_job)
@@ -394,15 +520,6 @@ async def _execute_job(
                 raise ValueError(
                     "Open the selected tender in this agent session before filling fields."
                 )
-            if not await _confirm_local(
-                (
-                    f"Fill {len(job.payload.fields)} approved field(s) for "
-                    f"{job.payload.tender_title} ({job.payload.tender_external_id})? "
-                    "Type 'fill': "
-                ),
-                "fill",
-            ):
-                raise ValueError("The local user cancelled field filling.")
             approved = await _fetch_agent_json(
                 endpoint,
                 job.transfer_token,
@@ -428,6 +545,7 @@ async def _execute_job(
                 page,
                 tender_title=job.payload.tender_title,
                 tender_external_id=job.payload.tender_external_id,
+                allow_localhost=manager.allow_localhost,
             )
             results = await fill_approved_fields(
                 page,
@@ -443,26 +561,18 @@ async def _execute_job(
             result["fields_verified"] = sum(
                 item["status"] == "VERIFIED" for item in results
             )
-            result["local_user_confirmed"] = True
             return result, active_tender
         if kind == "upload_approved_document":
             job = UploadApprovedDocumentJob.model_validate(raw_job)
             if active_tender is None or active_tender["id"] != job.payload.tender_id:
                 raise ValueError("Open the selected tender in this agent session before uploading.")
-            if not await _confirm_local(
-                (
-                    f"Upload '{job.payload.filename}' to {job.payload.tender_title} "
-                    f"({job.payload.tender_external_id})? Type 'upload': "
-                ),
-                "upload",
-            ):
-                raise ValueError("The local user cancelled the document upload.")
             file_path = await _download_approved_document(endpoint, job)
             page = await manager.active_page()
             await _verify_current_tender(
                 page,
                 tender_title=job.payload.tender_title,
                 tender_external_id=job.payload.tender_external_id,
+                allow_localhost=manager.allow_localhost,
             )
             upload = await upload_approved_file(
                 page,
@@ -478,7 +588,119 @@ async def _execute_job(
                 include_page=False,
             )
             result["upload"] = upload
-            result["local_user_confirmed"] = True
+            return result, active_tender
+        if kind == "submit_authorized_bid":
+            job = SubmitAuthorizedBidJob.model_validate(raw_job)
+            page = await manager.active_page()
+            before = await inspect_visible_page(page)
+            before_text = str(before.get("visible_text", ""))
+            if re.search(
+                r"\b(captcha|one.time password|\botp\b|\bmfa\b|multi.factor)\b",
+                before_text,
+                re.I,
+            ):
+                result = await _capture_result(manager, label=f"submit-wait-auth-{job.id}")
+                result["submission_status"] = "WAITING_FOR_USER_AUTHENTICATION"
+                result["submission_reference"] = None
+                result["form_submitted"] = False
+                return result, active_tender
+            if not is_official_gem_url(
+                page.url,
+                allow_localhost=manager.allow_localhost,
+            ):
+                raise ValueError("The current page is not on an allowed GeM host.")
+            if not await _tender_identity_is_visible(
+                page,
+                tender_title=job.payload.tender_title,
+                tender_external_id=job.payload.tender_external_id,
+                allow_localhost=manager.allow_localhost,
+            ):
+                raise ValueError("The live page does not visibly identify the authorized tender.")
+            if re.search(
+                r"digital signature|\bdsc\b|sign with|physical token|\bpin\b",
+                before_text,
+                re.I,
+            ):
+                result = await _capture_result(manager, label=f"submit-wait-dsc-{job.id}")
+                result["submission_status"] = "WAITING_FOR_DSC_ACTION"
+                result["submission_reference"] = None
+                result["form_submitted"] = False
+                return result, active_tender
+            visible_final_actions = before.get("visible_final_action_buttons")
+            if (
+                not isinstance(visible_final_actions, list)
+                or job.payload.submit_button_label not in visible_final_actions
+            ):
+                raise ValueError(
+                    "The exact authorized final control is not visible on the current page."
+                )
+            preflight = await _fetch_agent_json(
+                endpoint,
+                job.transfer_token,
+                job.id,
+                "submission-preflight",
+                method="POST",
+                payload={
+                    "package_sha256": job.payload.package_sha256,
+                    "review_state_sha256": str(before.get("review_state_sha256", "")),
+                    "current_url": str(before.get("current_url", "")),
+                },
+            )
+            if (
+                preflight.get("package_sha256") != job.payload.package_sha256
+                or preflight.get("bid_version") != job.payload.bid_version
+                or preflight.get("submit_button_label") != job.payload.submit_button_label
+                or preflight.get("submission_attempt_started") is not True
+                or preflight.get("inspection_state_sha256")
+                != before.get("review_state_sha256")
+                or preflight.get("inspection_url") != before.get("current_url")
+            ):
+                raise ValueError(
+                    "Final submission preflight or live page state did not match authorization."
+                )
+
+            dialog_evidence: list[dict[str, str]] = []
+
+            async def handle_dialog(dialog) -> None:
+                dialog_text = dialog.message[:300]
+                dialog_evidence.append({"type": dialog.type, "text": dialog_text})
+                if re.search(
+                    r"captcha|\botp\b|\bmfa\b|digital signature|\bdsc\b|\bpin\b",
+                    dialog_text,
+                    re.I,
+                ):
+                    await dialog.dismiss()
+                elif dialog.type in {"alert", "confirm"}:
+                    await dialog.accept()
+                else:
+                    await dialog.dismiss()
+
+            page.on("dialog", handle_dialog)
+            try:
+                button = page.get_by_role(
+                    "button",
+                    name=job.payload.submit_button_label,
+                    exact=True,
+                )
+                if await button.count() != 1 or not await button.is_enabled():
+                    raise ValueError("The authorized final control is not uniquely actionable.")
+                await button.click(timeout=10_000)
+                await page.wait_for_timeout(2_000)
+            finally:
+                page.remove_listener("dialog", handle_dialog)
+
+            after = await inspect_visible_page(page)
+            after_text = str(after.get("visible_text", ""))
+            submission_status, submission_reference = _submission_outcome(
+                after_text,
+                dialog_evidence,
+            )
+            result = await _capture_result(manager, label=f"submit-result-{job.id}")
+            result["submission_status"] = submission_status
+            result["submission_reference"] = submission_reference
+            result["form_submitted"] = submission_status == "SUBMITTED_AND_VERIFIED"
+            result["dialog_evidence"] = dialog_evidence
+            result["package_sha256"] = job.payload.package_sha256
             return result, active_tender
     except ValidationError as exc:
         raise ValueError("The local agent rejected an invalid typed job payload.") from exc
@@ -495,8 +717,8 @@ async def run_agent(endpoint: str, token: str) -> None:
             if authenticated.get("type") != "authenticated":
                 raise RuntimeError("The BidPilot server did not authenticate this device.")
             print(
-                "Connected. The visible persistent browser stays local; "
-                "security challenges, declarations, and submission remain manual."
+                "Connected. Browser credentials stay local; final submission runs only "
+                "after the company-scoped package authorization."
             )
 
             while True:
@@ -516,7 +738,7 @@ async def run_agent(endpoint: str, token: str) -> None:
                         {
                             "type": "checkpoint",
                             "job_id": job_id,
-                            "checkpoint": {"step": "local_user_confirmation_required"},
+                            "checkpoint": {"step": "local_job_started"},
                         }
                     )
                 )

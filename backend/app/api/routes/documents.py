@@ -40,6 +40,7 @@ from app.schemas.documents import (
     GeneratedDocumentVersionRead,
 )
 from app.services.bid_orchestrator import build_bid_readiness
+from app.services.bid_package import bid_readiness_hash
 from app.services.document_automation import (
     FieldValue,
     PDFFieldPlacement,
@@ -620,6 +621,7 @@ def download_bid_package(
     total_bytes = 0
     selected_company_categories: set[str] = set()
     selected_generated_ids: set[str] = set()
+    package_manifest: list[dict[str, object]] = []
     try:
         with zipfile.ZipFile(package_buffer, "w", compression=zipfile.ZIP_STORED) as archive:
             for item in payload.items:
@@ -642,6 +644,8 @@ def download_bid_package(
                     selected_company_categories.add(source.document_type)
                     storage_key = source.storage_key
                     filename = source.filename
+                    category = source.document_type
+                    version = str(source.updated_at)
                 else:
                     source = (
                         db.query(GeneratedDocument)
@@ -663,9 +667,28 @@ def download_bid_package(
                             status.HTTP_409_CONFLICT,
                             f"Generated document {item.key} must be independently approved",
                         )
+                    source_version = (
+                        db.query(GeneratedDocumentVersion)
+                        .filter_by(
+                            company_id=company_id,
+                            generated_document_id=source.id,
+                            version_number=source.current_version,
+                        )
+                        .one_or_none()
+                    )
+                    if (
+                        source_version is None
+                        or source_version.content_hash != source.content_hash
+                    ):
+                        raise HTTPException(
+                            status.HTTP_409_CONFLICT,
+                            f"Generated document {item.key} has no matching approved version",
+                        )
                     selected_generated_ids.add(source.id)
-                    storage_key = source.storage_key
+                    storage_key = source_version.storage_key
                     filename = f"{source.title}.docx"
+                    category = None
+                    version = source_version.version_number
 
                 archive_name = _safe_package_filename(filename)
                 normalized_name = archive_name.casefold()
@@ -687,13 +710,42 @@ def download_bid_package(
                         status.HTTP_503_SERVICE_UNAVAILABLE,
                         "Private document storage is unavailable",
                     ) from exc
+                expected_source_hash = (
+                    source.sha256
+                    if item.source_type == "company_document"
+                    else source.content_hash
+                )
+                if hashlib.sha256(document_bytes).hexdigest() != expected_source_hash:
+                    raise HTTPException(
+                        status.HTTP_409_CONFLICT,
+                        (
+                            f"Selected document {item.key} no longer matches "
+                            "its approved source version"
+                        ),
+                    )
                 total_bytes += len(document_bytes)
                 if total_bytes > MAX_BID_PACKAGE_BYTES:
                     raise HTTPException(
                         status.HTTP_413_CONTENT_TOO_LARGE,
                         "The selected bid package exceeds the 100 MiB limit",
                     )
-                archive.writestr(archive_name, document_bytes)
+                archive_info = zipfile.ZipInfo(
+                    archive_name,
+                    date_time=(1980, 1, 1, 0, 0, 0),
+                )
+                archive_info.compress_type = zipfile.ZIP_STORED
+                archive.writestr(archive_info, document_bytes)
+                package_manifest.append(
+                    {
+                        "key": item.key,
+                        "source_type": item.source_type,
+                        "source_id": source.id,
+                        "filename": archive_name,
+                        "category": category,
+                        "version": version,
+                        "content_sha256": hashlib.sha256(document_bytes).hexdigest(),
+                    }
+                )
     except zipfile.LargeZipFile as exc:
         raise HTTPException(
             status.HTTP_413_CONTENT_TOO_LARGE,
@@ -727,6 +779,7 @@ def download_bid_package(
             "Include at least one independently approved generated bid document",
         )
 
+    content = package_buffer.getvalue()
     db.add(
         AuditLog(
             user_id=user.id,
@@ -738,11 +791,14 @@ def download_bid_package(
                 "item_count": len(payload.items),
                 "required_item_count": len(payload.required_item_keys),
                 "source_types": sorted({item.source_type for item in payload.items}),
+                "package_sha256": hashlib.sha256(content).hexdigest(),
+                "package_manifest": package_manifest,
+                "tender_updated_at": tender.updated_at.isoformat(),
+                "readiness_snapshot_sha256": bid_readiness_hash(readiness),
             },
         )
     )
     db.commit()
-    content = package_buffer.getvalue()
     return StarletteResponse(
         content=content,
         media_type="application/zip",

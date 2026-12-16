@@ -8,15 +8,21 @@ from docx import Document
 
 from app.api.routes.documents import _safe_package_filename
 from app.db.models import (
+    AuditLog,
+    AutomationJob,
     CompanyDocument,
     CompanyDocumentRequirement,
     EligibilityCheck,
     GeneratedDocument,
+    GeneratedDocumentVersion,
     Requirement,
+    Tender,
     TenderDocument,
     new_id,
+    utc_now,
 )
 from app.db.session import SessionLocal
+from app.services.bid_package import verify_bid_package_snapshot
 from app.services.document_automation import (
     FieldValue,
     analyze_docx_template,
@@ -250,6 +256,25 @@ def test_reference_tender_annexure_vault_readiness_and_exact_bid_zip(client):
                 reviewed_by=user_id,
             )
         )
+        db.add(
+            GeneratedDocumentVersion(
+                id=new_id(),
+                company_id=company_id,
+                generated_document_id=generated_document_id,
+                version_number=1,
+                storage_key=annexure_key,
+                content_hash=hashlib.sha256(annexure_bytes).hexdigest(),
+                sections=[],
+                source_snapshot=[
+                    {
+                        "kind": "mock_test_data",
+                        "reference_tender_document_id": tender_document_id,
+                        "requirement_id": requirement_id,
+                    }
+                ],
+                created_by=user_id,
+            )
+        )
         db.commit()
     finally:
         db.close()
@@ -289,6 +314,166 @@ def test_reference_tender_annexure_vault_readiness_and_exact_bid_zip(client):
         },
     )
     assert package_response.status_code == 200, package_response.text
+    package_hash = hashlib.sha256(package_response.content).hexdigest()
+    db = SessionLocal()
+    try:
+        package_audit = (
+            db.query(AuditLog)
+            .filter_by(
+                company_id=company_id,
+                action="bid_package.downloaded",
+                resource_id=tender_id,
+            )
+            .order_by(AuditLog.created_at.desc())
+            .first()
+        )
+        tender_row = db.get(Tender, tender_id)
+        assert package_audit is not None
+        assert tender_row is not None
+        assert package_audit.details["package_sha256"] == package_hash
+        assert verify_bid_package_snapshot(
+            db,
+            company_id=company_id,
+            tender=tender_row,
+            details=package_audit.details,
+        )
+        storage.put_bytes(annexure_key, b"tampered test bytes", "application/octet-stream")
+        assert not verify_bid_package_snapshot(
+            db,
+            company_id=company_id,
+            tender=tender_row,
+            details=package_audit.details,
+        )
+        storage.put_bytes(
+            annexure_key,
+            annexure_bytes,
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        )
+        inspection_id = new_id()
+        inspection_created_at = utc_now()
+        db.add(
+            AutomationJob(
+                id=inspection_id,
+                company_id=company_id,
+                created_by=user_id,
+                kind="inspect_current_page",
+                status="completed",
+                checkpoint={"step": "complete"},
+                payload={"tender_id": tender_id},
+                result={
+                    "current_url": "https://bidplus.gem.gov.in/tender/123",
+                    "tender_identity_verified": True,
+                    "visible_final_action_buttons": ["Submit Bid"],
+                    "review_state_sha256": "b" * 64,
+                },
+                created_at=inspection_created_at,
+                updated_at=inspection_created_at,
+                completed_at=inspection_created_at,
+            )
+        )
+        db.commit()
+    finally:
+        db.close()
+
+    authorized = client.post(
+        f"/api/v1/companies/{company_id}/tenders/{tender_id}/agent/authorize-final-submission",
+        headers=headers,
+        json={
+            "tender_id": tender_id,
+            "package_sha256": package_hash,
+            "inspection_job_id": inspection_id,
+            "submit_button_label": "Submit Bid",
+            "human_authorized": True,
+        },
+    )
+    assert authorized.status_code == 201, authorized.text
+    assert authorized.json()["kind"] == "submit_authorized_bid"
+    assert authorized.json()["payload"]["package_sha256"] == package_hash
+    assert authorized.json()["payload"]["bid_version"] == f"sha256:{package_hash}"
+    authorization_event = client.get(
+        f"/api/v1/companies/{company_id}/agent/jobs",
+        headers=headers,
+    )
+    assert any(
+        job["kind"] == "submit_authorized_bid"
+        for job in authorization_event.json()
+    )
+    duplicate_authorization = client.post(
+        f"/api/v1/companies/{company_id}/tenders/{tender_id}/agent/authorize-final-submission",
+        headers=headers,
+        json={
+            "tender_id": tender_id,
+            "package_sha256": package_hash,
+            "inspection_job_id": inspection_id,
+            "submit_button_label": "Submit Bid",
+            "human_authorized": True,
+        },
+    )
+    assert duplicate_authorization.status_code == 409
+
+    device = client.post(
+        "/api/v1/agent/devices",
+        headers=headers,
+        json={"name": "Authorization test device"},
+    )
+    assert device.status_code == 201
+    with client.websocket_connect("/api/v1/agent/connect") as socket:
+        socket.send_json({"type": "authenticate", "token": device.json()["access_token"]})
+        assert socket.receive_json()["type"] == "authenticated"
+        socket.send_json({"type": "poll"})
+        assigned = socket.receive_json()["job"]
+        assert assigned["id"] == authorized.json()["id"]
+        preflight = client.post(
+            f"/api/v1/agent/jobs/{assigned['id']}/submission-preflight",
+            headers={"Authorization": f"Bearer {assigned['transfer_token']}"},
+            json={
+                "package_sha256": package_hash,
+                "review_state_sha256": "b" * 64,
+                "current_url": "https://bidplus.gem.gov.in/tender/123",
+            },
+        )
+        assert preflight.status_code == 200, preflight.text
+        assert preflight.json()["package_sha256"] == package_hash
+        assert preflight.json()["bid_version"] == f"sha256:{package_hash}"
+        assert preflight.json()["inspection_state_sha256"] == "b" * 64
+        assert preflight.json()["submission_attempt_started"] is True
+        socket.send_json(
+            {
+                "type": "fail",
+                "job_id": assigned["id"],
+                "message": "Test completed before local mock browser click.",
+            }
+        )
+        assert socket.receive_json()["status"] == "failed"
+    db = SessionLocal()
+    try:
+        failed_submission = db.get(AutomationJob, authorized.json()["id"])
+        outcome_audit = (
+            db.query(AuditLog)
+            .filter_by(
+                action="agent_job.failed",
+                resource_id=authorized.json()["id"],
+            )
+            .one()
+        )
+        assert failed_submission is not None
+        assert failed_submission.result["submission_status"] == "SUBMISSION_ATTEMPTED_UNVERIFIED"
+        assert outcome_audit.details["submission_status"] == "SUBMISSION_ATTEMPTED_UNVERIFIED"
+    finally:
+        db.close()
+    retry_after_ambiguous_attempt = client.post(
+        f"/api/v1/companies/{company_id}/tenders/{tender_id}/agent/authorize-final-submission",
+        headers=headers,
+        json={
+            "tender_id": tender_id,
+            "package_sha256": package_hash,
+            "inspection_job_id": inspection_id,
+            "submit_button_label": "Submit Bid",
+            "human_authorized": True,
+        },
+    )
+    assert retry_after_ambiguous_attempt.status_code == 409
+
     with zipfile.ZipFile(io.BytesIO(package_response.content)) as package:
         assert set(package.namelist()) == {
             "mock-company-evidence.pdf",

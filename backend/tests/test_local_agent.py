@@ -4,9 +4,16 @@ import pytest
 from starlette.websockets import WebSocketDisconnect
 
 from app.api.routes.agent import _official_tender_url
+from app.automation.page_inspector import _redact_visible_text
 from app.db.models import AgentDevice
 from app.db.session import SessionLocal
-from app.local_agent import OpenTenderSourceJob, _official_url, _page_data
+from app.local_agent import (
+    OpenTenderSourceJob,
+    SubmitAuthorizedBidJob,
+    _official_url,
+    _page_data,
+    _submission_outcome,
+)
 
 
 def _register_and_login(client, email):
@@ -83,6 +90,9 @@ def test_agent_marks_empty_text_and_detects_security_challenges():
     assert empty_page["page_content_read"] is False
     assert challenge_page["page_content_read"] is True
     assert challenge_page["security_challenge_detected"] is True
+    assert _redact_visible_text("OTP: 123456 Password=private-value") == (
+        "OTP: [REDACTED] Password: [REDACTED]"
+    )
 
 
 def test_agent_task_parser_accepts_only_the_typed_page_open_action():
@@ -110,6 +120,76 @@ def test_agent_task_parser_accepts_only_the_typed_page_open_action():
                 "id": "job-id",
                 "kind": "submit_bid",
                 "payload": {"url": "https://gem.gov.in/tender/1"},
+            }
+        )
+
+
+def test_final_submission_job_requires_typed_scope_and_outcome_evidence():
+    job = SubmitAuthorizedBidJob.model_validate(
+        {
+            "id": "submit-job",
+            "kind": "submit_authorized_bid",
+            "transfer_token": "x" * 48,
+            "payload": {
+                "action": "submit_authorized_bid",
+                "tender_id": "tender-1",
+                "tender_title": "Reference tender",
+                "tender_external_id": "GEM/2026/B/12345",
+                "package_sha256": "a" * 64,
+                "bid_version": "sha256:" + "a" * 64,
+                "inspection_job_id": "inspection-1",
+                "submit_button_label": "Submit Bid",
+            },
+        }
+    )
+    assert job.payload.package_sha256 == "a" * 64
+    with pytest.raises(ValueError):
+        SubmitAuthorizedBidJob.model_validate(
+            {
+                "id": "submit-job",
+                "kind": "submit_authorized_bid",
+                "transfer_token": "x" * 48,
+                "payload": {
+                    "action": "submit_authorized_bid",
+                    "tender_id": "tender-1",
+                    "tender_title": "Reference tender",
+                    "tender_external_id": "GEM/2026/B/12345",
+                    "package_sha256": "b" * 64,
+                    "bid_version": "sha256:" + "a" * 64,
+                    "inspection_job_id": "inspection-1",
+                    "submit_button_label": "Submit Bid",
+                },
+            }
+        )
+    assert _submission_outcome(
+        "Bid submitted successfully. Acknowledgement No: GEM123456",
+        [],
+    ) == ("SUBMITTED_AND_VERIFIED", "GEM123456")
+    assert _submission_outcome("Bid submitted successfully.", []) == (
+        "SUBMISSION_ATTEMPTED_UNVERIFIED",
+        None,
+    )
+    assert _submission_outcome("Submission failed.", []) == ("SUBMISSION_FAILED", None)
+    assert _submission_outcome(
+        "Complete digital signature to continue.",
+        [],
+    ) == ("WAITING_FOR_DSC_ACTION", None)
+    with pytest.raises(ValueError):
+        SubmitAuthorizedBidJob.model_validate(
+            {
+                "id": "submit-job",
+                "kind": "submit_authorized_bid",
+                "transfer_token": "x" * 48,
+                "payload": {
+                    "action": "click_anything",
+                    "tender_id": "tender-1",
+                    "tender_title": "Reference tender",
+                    "tender_external_id": "GEM/2026/B/12345",
+                    "package_sha256": "a" * 64,
+                    "bid_version": "sha256:" + "a" * 64,
+                    "inspection_job_id": "inspection-1",
+                    "submit_button_label": "Delete",
+                },
             }
         )
 

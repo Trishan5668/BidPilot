@@ -577,6 +577,14 @@ export async function apiDownloadRequest(
   path: string,
   init: RequestInit,
 ): Promise<Blob> {
+  const { blob } = await apiDownloadRequestWithHeaders(path, init);
+  return blob;
+}
+
+export async function apiDownloadRequestWithHeaders(
+  path: string,
+  init: RequestInit,
+): Promise<{ blob: Blob; headers: Headers }> {
   const headers = new Headers(init.headers);
   if (init.body && !headers.has("Content-Type")) {
     headers.set("Content-Type", "application/json");
@@ -591,7 +599,7 @@ export async function apiDownloadRequest(
     const body = (await response.json().catch(() => ({}))) as ApiError;
     throw new Error(body.error?.message ?? `Request failed (${response.status})`);
   }
-  return response.blob();
+  return { blob: await response.blob(), headers: response.headers };
 }
 
 export async function apiUploadDownload(

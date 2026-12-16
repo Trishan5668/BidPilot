@@ -8,6 +8,7 @@
 - OCR is local Tesseract processing and is disabled by default (`OCR_ENABLED=false`). It does not call a paid cloud OCR service. Operators must install Tesseract and the required language packs before enabling it.
 - ClamAV scanning is optional in development and required by production configuration. The repository does not provision a scanner service.
 - No paid cloud services, storage buckets, model subscriptions, or infrastructure are provisioned by this repository.
+- Package-hash authorization and local Playwright execution use the configured BidPilot backend and the user's device; this workflow does not invoke Gemini or provision paid portal/browser infrastructure. Live GeM compatibility is not verified.
 
 ## Operator safeguards
 

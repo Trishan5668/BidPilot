@@ -16,6 +16,7 @@ _PORTAL = """<!doctype html>
 <html><head><title>Mock procurement portal</title></head>
 <body>
   <h1>Technical bid details</h1>
+  <p>GEM-MOCK-123</p>
   <label for="bidder">Bidder name</label>
   <input id="bidder" type="text" required>
   <label for="category">Seller category</label>
@@ -33,7 +34,8 @@ _PORTAL = """<!doctype html>
   <p id="filename"></p>
   <p id="status"></p>
   <label for="declaration">Declaration</label>
-  <input id="declaration" type="text">
+  <input id="declaration" type="text" value="MOCK TEST DECLARATION">
+  <button id="submit" type="button">Submit Bid</button>
   <script>
     if (!localStorage.getItem("session-marker")) {
       localStorage.setItem("session-marker", "persistent");
@@ -42,6 +44,10 @@ _PORTAL = """<!doctype html>
       document.querySelector("#filename").textContent =
         event.target.files[0]?.name || "";
       document.querySelector("#status").textContent = "Upload complete";
+    });
+    document.querySelector("#submit").addEventListener("click", () => {
+      document.querySelector("#status").textContent =
+        "Bid submitted successfully. Acknowledgement No: GEM123456";
     });
   </script>
 </body></html>"""
@@ -79,7 +85,11 @@ def mock_portal_url():
         server.server_close()
 
 
-def test_persistent_mock_portal_form_fill_upload_and_security(tmp_path, mock_portal_url):
+def test_persistent_mock_portal_form_fill_upload_and_security(
+    tmp_path,
+    mock_portal_url,
+    monkeypatch,
+):
     async def workflow():
         profile = tmp_path / "browser-profile"
         manager = BrowserSessionManager(
@@ -88,8 +98,12 @@ def test_persistent_mock_portal_form_fill_upload_and_security(tmp_path, mock_por
             allow_localhost=True,
         )
         try:
-            page = await manager.navigate(mock_portal_url)
+            page = await manager.navigate(f"{mock_portal_url}?session-marker=private")
             inspection = await inspect_visible_page(page)
+            initial_review_hash = inspection["review_state_sha256"]
+            assert inspection["current_url"] == f"{mock_portal_url}/"
+            assert (await manager.state())["current_url"] == f"{mock_portal_url}/"
+            assert len(str(initial_review_hash)) == 64
             controls = inspection["visible_field_metadata"]
             labels = {field["label"]: field["type"] for field in controls}
             assert labels["Bidder name"] == "text"
@@ -97,6 +111,12 @@ def test_persistent_mock_portal_form_fill_upload_and_security(tmp_path, mock_por
             assert labels["Micro enterprise"] == "checkbox"
             assert labels["Supporting annexure"] == "file"
             assert "Portal password" not in labels
+            declaration = next(
+                field for field in controls if field["label"] == "Declaration"
+            )
+            assert declaration["review_only"] is True
+            assert declaration["value"] == "MOCK TEST DECLARATION"
+            assert inspection["visible_final_action_buttons"] == ["Submit Bid"]
 
             await page.get_by_label("Bidder name", exact=True).fill("Existing seller")
             conflict = await fill_approved_fields(
@@ -163,6 +183,8 @@ def test_persistent_mock_portal_form_fill_upload_and_security(tmp_path, mock_por
                 == "Supplier"
             )
             assert await page.get_by_label("Micro enterprise", exact=True).is_checked()
+            updated_inspection = await inspect_visible_page(page)
+            assert updated_inspection["review_state_sha256"] != initial_review_hash
 
             approved_root = tmp_path / "approved-package"
             approved_root.mkdir()
@@ -190,6 +212,58 @@ def test_persistent_mock_portal_form_fill_upload_and_security(tmp_path, mock_por
             )
             assert duplicate["status"] == "HUMAN_REVIEW_REQUIRED"
 
+            from app.local_agent import _execute_job
+
+            async def mock_preflight(
+                endpoint,
+                transfer_token,
+                job_id,
+                resource,
+                *,
+                method,
+                payload,
+            ):
+                del endpoint, transfer_token, job_id
+                assert resource == "submission-preflight"
+                assert method == "POST"
+                assert payload["package_sha256"] == "a" * 64
+                state = await inspect_visible_page(page)
+                assert payload["review_state_sha256"] == state["review_state_sha256"]
+                return {
+                    "package_sha256": "a" * 64,
+                    "bid_version": "sha256:" + "a" * 64,
+                    "submit_button_label": "Submit Bid",
+                    "submission_attempt_started": True,
+                    "inspection_state_sha256": state["review_state_sha256"],
+                    "inspection_url": state["current_url"],
+                }
+
+            monkeypatch.setattr("app.local_agent._fetch_agent_json", mock_preflight)
+            final_result, _ = await _execute_job(
+                {
+                    "id": "mock-submit-job",
+                    "kind": "submit_authorized_bid",
+                    "transfer_token": "x" * 48,
+                    "payload": {
+                        "action": "submit_authorized_bid",
+                        "tender_id": "mock-tender-id",
+                        "tender_title": "Mock test tender",
+                        "tender_external_id": "GEM-MOCK-123",
+                        "package_sha256": "a" * 64,
+                        "bid_version": "sha256:" + "a" * 64,
+                        "inspection_job_id": "mock-inspection-id",
+                        "submit_button_label": "Submit Bid",
+                    },
+                },
+                manager,
+                "ws://localhost:8000/api/v1/agent/connect",
+                "mock-device-token",
+                None,
+            )
+            assert final_result["submission_status"] == "SUBMITTED_AND_VERIFIED"
+            assert final_result["submission_reference"] == "GEM123456"
+            assert final_result["form_submitted"] is True
+
             screenshot_path, screenshot_hash = await manager.capture_screenshot("mock-checkpoint")
             assert screenshot_path.is_file()
             assert len(screenshot_hash) == 64
@@ -208,6 +282,29 @@ def test_persistent_mock_portal_form_fill_upload_and_security(tmp_path, mock_por
             await restarted.navigate(f"{mock_portal_url}/challenge")
             with pytest.raises(ValueError, match="security challenge"):
                 await require_safe_page(await restarted.active_page(), allow_localhost=True)
+            waiting_result, _ = await _execute_job(
+                {
+                    "id": "mock-auth-wait-job",
+                    "kind": "submit_authorized_bid",
+                    "transfer_token": "y" * 48,
+                    "payload": {
+                        "action": "submit_authorized_bid",
+                        "tender_id": "mock-tender-id",
+                        "tender_title": "Mock test tender",
+                        "tender_external_id": "GEM-MOCK-123",
+                        "package_sha256": "a" * 64,
+                        "bid_version": "sha256:" + "a" * 64,
+                        "inspection_job_id": "mock-inspection-id",
+                        "submit_button_label": "Submit Bid",
+                    },
+                },
+                restarted,
+                "ws://localhost:8000/api/v1/agent/connect",
+                "mock-device-token",
+                None,
+            )
+            assert waiting_result["submission_status"] == "WAITING_FOR_USER_AUTHENTICATION"
+            assert waiting_result["form_submitted"] is False
         finally:
             await restarted.close()
 
