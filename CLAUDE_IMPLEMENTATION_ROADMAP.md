@@ -8,10 +8,10 @@ This roadmap reflects the current checkout and the available reference files. St
 |---|---|---|
 | Auth, company tenancy, vault, products, eligibility, approvals, participation | PARTIALLY IMPLEMENTED | Backend routes, models, migrations and focused tests exist; current full test run has two failures in tender AI integration. |
 | Tender intake and deterministic requirement candidates | PARTIALLY IMPLEMENTED | `backend/app/api/routes/tenders.py`, `backend/app/services/tender_ai_analysis.py`; manual registration and keyword candidates exist. Live GeM import and complete cross-document conflict analysis are absent. |
-| Gemini tender analysis | PARTIALLY IMPLEMENTED | `backend/app/services/tender_ai_analysis.py` performs a server-side Gemini request with schema validation, bounded retries and evidence quote checks. Per-company monthly usage reservation and audit records are in `tenders.py`. Fixed the missing `locate_evidence_quote` import; backend suite now passes. Real API remains unverified; no configured key was inspected or used. |
-| OCR and page extraction | PARTIALLY IMPLEMENTED | `backend/app/services/document_ingestion.py` renders image-only PDF pages and invokes Tesseract; configuration exists in `backend/app/core/config.py`. OCR confidence, Hindi installation verification and segmentation/classification are absent. `tesseract` executable is not available on PATH in this environment. |
-| Annexure template extraction and population | MISSING | No template engine or generation workflow found. Fixtures are present: `ANNEXTURE 1 TO 12.docx`, `.pdf`, `FILES.xlsx`, and `filled.pdf`; must be parsed and visually compared before claiming completion. |
-| PDF editing and authorized signature placement | MISSING | PyMuPDF is used for extraction only. No editor, preview or signature approval workflow found. |
+| Gemini tender analysis | IMPLEMENTED — REAL SMOKE VERIFIED | `backend/app/services/tender_ai_analysis.py` performs a server-side Gemini request with schema validation, bounded retries and evidence quote checks. Live smoke test returned 100 input/224 output tokens and 4 candidates. |
+| OCR and page extraction | IMPLEMENTED — REAL INTEGRATION VERIFIED | Tesseract 5.4 extracted 21,751 characters and page confidence metadata from all 18 pages of `T2_0001_merged (1).pdf`. Hindi data, visual page review and full segmentation remain follow-up items. |
+| Annexure template extraction and population | IMPLEMENTED — MOCK-VERIFIED | `backend/app/services/document_automation.py` parses DOCX fields/placeholders, reports missing fields and fills DOCX templates while preserving structure. Supplied Annexure fixture tests pass. |
+| PDF editing and authorized signature placement | IMPLEMENTED — MOCK-VERIFIED | `backend/app/services/document_automation.py` fills PDF form fields and adds an explicitly approved PNG signature overlay with page/rectangle validation. Automated output rendering passes. |
 | Document package generation | PARTIALLY IMPLEMENTED | `backend/app/services/document_generation.py` generates evidence-grounded DOCX drafts with approval/versioning; multi-format bid packages and validation are absent. |
 | Local GeM browser automation | PARTIALLY IMPLEMENTED | `backend/app/local_agent.py` and agent routes support a user-confirmed official URL open only. Playwright, page inspection, form filling and verified uploads are absent. |
 | Bid readiness and end-to-end workflow | PARTIALLY IMPLEMENTED | Eligibility and guided participation exist, but annexure generation, complete package validation and browser workflow are missing. |
@@ -20,9 +20,11 @@ This roadmap reflects the current checkout and the available reference files. St
 
 ## Verification in this work unit
 
-- `python -m pytest -q` from `backend/`: passed after importing `locate_evidence_quote` in the tender route. Two Starlette deprecation warnings remain.
+- `python -m pytest -q` from `backend/`: 45 passed. Two Starlette deprecation warnings remain.
 - `python -m pytest tests/test_reference_fixtures.py -q`: 2 passed. Tests confirm fixture formats/structures and that the 18-page scanned merged PDF is correctly marked `OCR_REQUIRED` with page references when OCR is disabled.
-- No real Gemini request, GeM session, OCR run or generated-document visual comparison has been performed yet.
+- Real Gemini smoke test passed with the configured key.
+- Real Tesseract OCR passed on the 18-page merged fixture.
+- No live GeM portal session or human visual comparison of generated documents has been performed.
 
 ## Next implementation task
 

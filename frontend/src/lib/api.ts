@@ -534,6 +534,25 @@ export async function apiDownload(path: string): Promise<Blob> {
   return response.blob();
 }
 
+export async function apiUploadDownload(
+  path: string,
+  form: FormData,
+): Promise<Blob> {
+  const headers = new Headers();
+  if (accessToken) headers.set("Authorization", `Bearer ${accessToken}`);
+  const response = await fetch(`${API_BASE}${path}`, {
+    method: "POST",
+    headers,
+    body: form,
+    credentials: "include",
+  });
+  if (!response.ok) {
+    const body = (await response.json().catch(() => ({}))) as ApiError;
+    throw new Error(body.error?.message ?? `Request failed (${response.status})`);
+  }
+  return response.blob();
+}
+
 export async function refreshAccessToken(): Promise<boolean> {
   try {
     const response = await apiRequest<{ access_token: string }>("/auth/refresh", {

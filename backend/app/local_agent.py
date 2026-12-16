@@ -2,13 +2,46 @@ import asyncio
 import getpass
 import json
 import os
-import webbrowser
+import secrets
+import tempfile
 from urllib.parse import urlsplit
 
 import websockets
 from websockets.exceptions import ConnectionClosed
 
 MAX_MESSAGE_BYTES = 10_000
+
+
+async def _open_and_read_page(url: str) -> dict[str, object]:
+    try:
+        from playwright.async_api import async_playwright
+    except ImportError as exc:
+        raise RuntimeError(
+            "Playwright is not installed. Run `python -m pip install playwright` "
+            "and `python -m playwright install chromium`."
+        ) from exc
+
+    async with async_playwright() as playwright:
+        browser = await playwright.chromium.launch(headless=False)
+        context = await browser.new_context()
+        page = await context.new_page()
+        await page.goto(url, wait_until="domcontentloaded", timeout=30_000)
+        title = await page.title()
+        final_url = page.url
+        screenshot_path = os.path.join(
+            tempfile.gettempdir(),
+            f"bidpilot-gem-{secrets.token_hex(8)}.png",
+        )
+        await page.screenshot(path=screenshot_path, full_page=False)
+        await browser.close()
+    return {
+        "title": title[:500],
+        "final_url": final_url,
+        "screenshot_path": screenshot_path,
+        "page_content_read": True,
+        "form_submitted": False,
+        "requires_human_action": True,
+    }
 
 
 def _read_message(message: str | bytes) -> dict[str, object]:
@@ -110,14 +143,15 @@ async def run_agent(endpoint: str, token: str) -> None:
                 )
             )
             await socket.recv()
-            opened = webbrowser.open_new_tab(url)
-            if not opened:
+            try:
+                browser_result = await _open_and_read_page(url)
+            except Exception as exc:
                 await socket.send(
                     json.dumps(
                         {
                             "type": "fail",
                             "job_id": job["id"],
-                            "message": "The local browser did not accept the open request.",
+                            "message": f"Playwright could not open the permitted GeM page: {type(exc).__name__}.",
                         }
                     )
                 )
@@ -128,12 +162,7 @@ async def run_agent(endpoint: str, token: str) -> None:
                     {
                         "type": "complete",
                         "job_id": job["id"],
-                        "result": {
-                            "browser_open_requested": bool(opened),
-                            "requires_human_action": True,
-                            "page_content_read": False,
-                            "form_submitted": False,
-                        },
+                        "result": browser_result,
                     }
                 )
             )

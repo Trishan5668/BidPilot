@@ -1,9 +1,10 @@
 import hashlib
 import logging
+import json
 from datetime import datetime, timezone
 from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, HTTPException, Response, status
+from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, Response, status
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 from starlette.responses import Response as StarletteResponse
@@ -33,6 +34,11 @@ from app.schemas.documents import (
     GeneratedDocumentVersionRead,
 )
 from app.services.document_generation import build_draft_docx
+from app.services.document_automation import (
+    analyze_docx_template,
+    edit_pdf,
+    fill_docx_template,
+)
 from app.services.eligibility import is_current_document, is_current_verified_fact
 from app.services.storage import (
     StorageObjectNotFound,
@@ -676,3 +682,165 @@ def decide_document_approval(
     db.commit()
     db.refresh(approval)
     return approval
+
+
+@router.post("/companies/{company_id}/document-automation/analyze-docx")
+async def analyze_docx_template_endpoint(
+    company_id: str,
+    file: UploadFile = File(...),
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict:
+    _require_company(db, company_id, user, roles=WRITE_ROLES)
+    content = await file.read(25 * 1024 * 1024)
+    if not content:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "The template is empty")
+    try:
+        analysis = analyze_docx_template(file.filename or "template.docx", content)
+    except ValueError as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
+    db.add(
+        AuditLog(
+            user_id=user.id,
+            company_id=company_id,
+            action="document_template.analyzed",
+            resource_type="document_template",
+            resource_id=None,
+            details={"filename": file.filename, "field_count": len(analysis.fields)},
+        )
+    )
+    db.commit()
+    return {
+        "filename": analysis.filename,
+        "format": analysis.format,
+        "table_count": analysis.table_count,
+        "paragraph_count": analysis.paragraph_count,
+        "fields": [
+            {
+                "key": field.key,
+                "label": field.label,
+                "locator": field.locator,
+                "required": field.required,
+                "value": field.value,
+            }
+            for field in analysis.fields
+        ],
+        "missing_fields": analysis.missing_fields,
+    }
+
+
+@router.post("/companies/{company_id}/document-automation/fill-docx")
+async def fill_docx_template_endpoint(
+    company_id: str,
+    file: UploadFile = File(...),
+    values: str = Form("{}"),
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> Response:
+    _require_company(db, company_id, user, roles=WRITE_ROLES)
+    try:
+        mapping = json.loads(values)
+        if not isinstance(mapping, dict) or not all(
+            isinstance(key, str) and isinstance(value, str)
+            for key, value in mapping.items()
+        ):
+            raise ValueError("Values must be a JSON object of string fields")
+    except json.JSONDecodeError as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Values must be valid JSON") from exc
+    content = await file.read(25 * 1024 * 1024)
+    try:
+        filled, analysis = fill_docx_template(file.filename or "template.docx", content, mapping)
+    except (ValueError, KeyError) as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
+    db.add(
+        AuditLog(
+            user_id=user.id,
+            company_id=company_id,
+            action="document_template.filled",
+            resource_type="document_template",
+            resource_id=None,
+            details={
+                "filename": file.filename,
+                "field_count": len(analysis.fields),
+                "missing_fields": analysis.missing_fields,
+            },
+        )
+    )
+    db.commit()
+    safe_name = (file.filename or "filled-template.docx").replace('"', "_")
+    return StarletteResponse(
+        content=filled,
+        media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        headers={
+            "Content-Disposition": f'attachment; filename="filled-{safe_name}"',
+            "Content-Length": str(len(filled)),
+        },
+    )
+
+
+@router.post("/companies/{company_id}/document-automation/edit-pdf")
+async def edit_pdf_endpoint(
+    company_id: str,
+    file: UploadFile = File(...),
+    field_values: str = Form("{}"),
+    signature_page: int | None = Form(None),
+    signature_rect: str | None = Form(None),
+    signature: UploadFile | None = File(None),
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> Response:
+    _require_company(db, company_id, user, roles=WRITE_ROLES)
+    try:
+        mapping = json.loads(field_values)
+        if not isinstance(mapping, dict) or not all(
+            isinstance(key, str) and isinstance(value, str)
+            for key, value in mapping.items()
+        ):
+            raise ValueError("Field values must be a JSON object of string fields")
+        rect = None
+        if signature_rect:
+            rect_values = json.loads(signature_rect)
+            if not isinstance(rect_values, list) or len(rect_values) != 4:
+                raise ValueError("Signature rectangle must contain four coordinates")
+            rect = tuple(float(value) for value in rect_values)
+    except (json.JSONDecodeError, ValueError) as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
+
+    content = await file.read(25 * 1024 * 1024)
+    signature_content = await signature.read(5 * 1024 * 1024) if signature is not None else None
+    try:
+        result = edit_pdf(
+            file.filename or "document.pdf",
+            content,
+            mapping,
+            signature_png=signature_content,
+            signature_page=signature_page,
+            signature_rect=rect,
+        )
+    except ValueError as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
+    db.add(
+        AuditLog(
+            user_id=user.id,
+            company_id=company_id,
+            action="pdf_document.edited",
+            resource_type="pdf_document",
+            resource_id=None,
+            details={
+                "filename": file.filename,
+                "page_count": result.page_count,
+                "fields_filled": result.fields_filled,
+                "signature_placed": result.signature_placed,
+            },
+        )
+    )
+    db.commit()
+    safe_name = (file.filename or "edited.pdf").replace('"', "_")
+    return StarletteResponse(
+        content=result.content,
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": f'attachment; filename="edited-{safe_name}"',
+            "Content-Length": str(len(result.content)),
+        },
+    )

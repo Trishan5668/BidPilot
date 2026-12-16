@@ -8,6 +8,7 @@ from pathlib import PurePosixPath
 from typing import Any, BinaryIO
 
 import pymupdf
+import pytesseract
 from docx import Document as WordDocument
 from docx.opc.exceptions import PackageNotFoundError
 from openpyxl import load_workbook
@@ -69,6 +70,13 @@ class ExtractionResult:
     extracted_text: str
     source_map: list[dict[str, Any]]
     character_count: int
+
+
+@dataclass(frozen=True)
+class OCRPageResult:
+    text: str
+    confidence: float | None
+    word_count: int
 
 
 def sanitize_filename(filename: str | None) -> str:
@@ -216,6 +224,7 @@ def _build_result(
     empty_pages: list[int] | None = None,
     ocr_required: bool = False,
     limit_reached: bool = False,
+    ocr_confidence: dict[str, float | None] | None = None,
 ) -> ExtractionResult:
     text_parts: list[str] = []
     source_map: list[dict[str, Any]] = []
@@ -240,6 +249,8 @@ def _build_result(
         source: dict[str, Any] = {"locator": locator, "start": start, "end": end}
         if locator.startswith("page:"):
             source["page_number"] = int(locator.partition(":")[2])
+            if ocr_confidence and locator in ocr_confidence:
+                source["ocr_confidence"] = ocr_confidence[locator]
         source_map.append(source)
         offset = end
         if len(bounded_value) < len(value):
@@ -279,6 +290,7 @@ def _extract_pdf(content: bytes, settings: Settings) -> ExtractionResult:
         empty_pages: list[int] = []
         ocr_pages = 0
         limit_reached = False
+        ocr_confidence: dict[str, float | None] = {}
         for index in range(len(document)):
             page = document.load_page(index)
             page_text = page.get_text("text")
@@ -307,7 +319,9 @@ def _extract_pdf(content: bytes, settings: Settings) -> ExtractionResult:
                 segments.append((locator, text))
                 continue
             pixmap = page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), alpha=False)
-            segments.append((locator, _run_tesseract(pixmap.tobytes("png"), settings)))
+            ocr_result = _run_tesseract_details(pixmap.tobytes("png"), settings)
+            segments.append((locator, ocr_result.text))
+            ocr_confidence[locator] = ocr_result.confidence
             ocr_pages += 1
     return _build_result(
         segments,
@@ -315,6 +329,7 @@ def _extract_pdf(content: bytes, settings: Settings) -> ExtractionResult:
         empty_pages=empty_pages,
         ocr_required=bool(empty_pages),
         limit_reached=limit_reached,
+        ocr_confidence=ocr_confidence,
     )
 
 
@@ -350,6 +365,38 @@ def _run_tesseract(image_bytes: bytes, settings: Settings) -> str:
         return result.stdout.decode("utf-8", errors="strict").strip()
     except UnicodeDecodeError as exc:
         raise OCRProcessingError("Tesseract returned invalid text") from exc
+
+
+def _run_tesseract_details(image_bytes: bytes, settings: Settings) -> OCRPageResult:
+    text = _run_tesseract(image_bytes, settings)
+    try:
+        pytesseract.pytesseract.tesseract_cmd = settings.ocr_tesseract_command
+        with Image.open(io.BytesIO(image_bytes)) as image:
+            data = pytesseract.image_to_data(
+                image,
+                lang=settings.ocr_languages,
+                config="--psm 6",
+                output_type=pytesseract.Output.DICT,
+                timeout=settings.ocr_timeout_seconds,
+            )
+        confidences = [
+            float(value)
+            for value in data.get("conf", [])
+            if str(value).strip() and float(value) >= 0
+        ]
+        word_count = sum(
+            1
+            for value in data.get("text", [])
+            if isinstance(value, str) and value.strip()
+        )
+        confidence = (
+            round(sum(confidences) / len(confidences) / 100, 4)
+            if confidences
+            else None
+        )
+        return OCRPageResult(text=text, confidence=confidence, word_count=word_count)
+    except (FileNotFoundError, subprocess.TimeoutExpired, pytesseract.TesseractError, OSError):
+        return OCRPageResult(text=text, confidence=None, word_count=len(text.split()))
 
 
 def _extract_docx(content: bytes) -> ExtractionResult:

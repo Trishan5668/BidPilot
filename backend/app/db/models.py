@@ -9,6 +9,7 @@ from sqlalchemy import (
     DateTime,
     Enum,
     ForeignKey,
+    Double,
     Index,
     Integer,
     JSON,
@@ -223,7 +224,7 @@ class VerifiedFact(Base):
     normalized_value: Mapped[dict[str, Any] | None] = mapped_column(JSON)
     supporting_text: Mapped[str | None] = mapped_column(Text)
     page_number: Mapped[int | None] = mapped_column(Integer)
-    confidence: Mapped[float | None] = mapped_column()
+    confidence: Mapped[float | None] = mapped_column(Double)
     verification_status: Mapped[str] = mapped_column(
         String(32), default=FactStatus.unverified.value, index=True
     )

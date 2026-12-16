@@ -4,6 +4,7 @@ import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
 import {
   apiDownload,
   apiRequest,
+  apiUploadDownload,
   Company,
   CompanyDocument,
   DocumentApproval,
@@ -49,6 +50,13 @@ export default function DocumentsWorkspace({ companies }: { companies: Company[]
   const [selectedFactIds, setSelectedFactIds] = useState<string[]>([]);
   const [selectedSourceDocumentIds, setSelectedSourceDocumentIds] = useState<string[]>([]);
   const [reviewNote, setReviewNote] = useState("");
+  const [automationTemplate, setAutomationTemplate] = useState<File | null>(null);
+  const [automationPdf, setAutomationPdf] = useState<File | null>(null);
+  const [automationSignature, setAutomationSignature] = useState<File | null>(null);
+  const [automationValues, setAutomationValues] = useState("{}");
+  const [automationPage, setAutomationPage] = useState("1");
+  const [automationRect, setAutomationRect] = useState("72,300,220,340");
+  const [automationAnalysis, setAutomationAnalysis] = useState("");
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -303,6 +311,87 @@ export default function DocumentsWorkspace({ companies }: { companies: Company[]
     }
   }
 
+  async function analyzeTemplate() {
+    if (!companyId || !automationTemplate) return;
+    setBusy(true);
+    setError("");
+    try {
+      const form = new FormData();
+      form.set("file", automationTemplate);
+      const result = await apiRequest<Record<string, unknown>>(
+        `/companies/${companyId}/document-automation/analyze-docx`,
+        { method: "POST", body: form },
+      );
+      setAutomationAnalysis(
+        `${String(result.field_count ?? (result.fields as unknown[] | undefined)?.length ?? 0)} fields; missing: ${
+          Array.isArray(result.missing_fields) ? result.missing_fields.join(", ") : "none"
+        }`,
+      );
+    } catch (cause) {
+      setError(messageFrom(cause));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function fillTemplate() {
+    if (!companyId || !automationTemplate) return;
+    setBusy(true);
+    setError("");
+    try {
+      const form = new FormData();
+      form.set("file", automationTemplate);
+      form.set("values", automationValues);
+      const blob = await apiUploadDownload(
+        `/companies/${companyId}/document-automation/fill-docx`,
+        form,
+      );
+      const url = URL.createObjectURL(blob);
+      const anchor = window.document.createElement("a");
+      anchor.href = url;
+      anchor.download = `filled-${automationTemplate.name}`;
+      anchor.click();
+      URL.revokeObjectURL(url);
+    } catch (cause) {
+      setError(messageFrom(cause));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function editPdf() {
+    if (!companyId || !automationPdf) return;
+    setBusy(true);
+    setError("");
+    try {
+      const form = new FormData();
+      form.set("file", automationPdf);
+      form.set("field_values", automationValues);
+      if (automationSignature) {
+        form.set("signature", automationSignature);
+        form.set("signature_page", automationPage);
+        form.set(
+          "signature_rect",
+          JSON.stringify(automationRect.split(",").map((value) => Number(value.trim()))),
+        );
+      }
+      const blob = await apiUploadDownload(
+        `/companies/${companyId}/document-automation/edit-pdf`,
+        form,
+      );
+      const url = URL.createObjectURL(blob);
+      const anchor = window.document.createElement("a");
+      anchor.href = url;
+      anchor.download = `edited-${automationPdf.name}`;
+      anchor.click();
+      URL.revokeObjectURL(url);
+    } catch (cause) {
+      setError(messageFrom(cause));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return (
     <div>
       <div className="mb-6 flex flex-col justify-between gap-4 md:flex-row md:items-end">
@@ -337,6 +426,35 @@ export default function DocumentsWorkspace({ companies }: { companies: Company[]
       ) : (
         <div className="grid gap-5 xl:grid-cols-[340px_minmax(0,1fr)]">
           <div className="space-y-5">
+            <section className="rounded-xl border border-[#e8ede9] bg-white p-5 shadow-soft">
+              <h2 className="text-sm font-semibold text-ink">Annexure and PDF automation</h2>
+              <p className="mt-1 text-[10px] leading-5 text-[#87938c]">
+                Upload a real template or PDF. Generated files require human review; signature images are visual overlays only.
+              </p>
+              <div className="mt-4 grid gap-3 md:grid-cols-2">
+                <div className="space-y-2 rounded-lg border border-[#edf1ee] p-3">
+                  <p className="text-[10px] font-semibold text-[#68766e]">DOCX template</p>
+                  <input className={inputClass} type="file" accept=".docx" onChange={(event) => setAutomationTemplate(event.target.files?.[0] ?? null)} />
+                  <textarea className={inputClass} value={automationValues} onChange={(event) => setAutomationValues(event.target.value)} rows={4} aria-label="Template field values JSON" />
+                  <div className="flex gap-2">
+                    <button className="rounded-lg border border-[#dfe8e1] px-3 py-2 text-[10px] font-semibold text-forest" onClick={() => void analyzeTemplate()} disabled={busy || !automationTemplate}>Analyze</button>
+                    <button className="rounded-lg bg-forest px-3 py-2 text-[10px] font-semibold text-white" onClick={() => void fillTemplate()} disabled={busy || !automationTemplate}>Fill and download</button>
+                  </div>
+                  {automationAnalysis && <p className="text-[9px] text-[#65736c]">{automationAnalysis}</p>}
+                </div>
+                <div className="space-y-2 rounded-lg border border-[#edf1ee] p-3">
+                  <p className="text-[10px] font-semibold text-[#68766e]">PDF and approved signature</p>
+                  <input className={inputClass} type="file" accept=".pdf" onChange={(event) => setAutomationPdf(event.target.files?.[0] ?? null)} />
+                  <input className={inputClass} type="file" accept=".png,.jpg,.jpeg" onChange={(event) => setAutomationSignature(event.target.files?.[0] ?? null)} />
+                  <div className="grid grid-cols-2 gap-2">
+                    <input className={inputClass} value={automationPage} onChange={(event) => setAutomationPage(event.target.value)} placeholder="Signature page" />
+                    <input className={inputClass} value={automationRect} onChange={(event) => setAutomationRect(event.target.value)} placeholder="x0,y0,x1,y1" />
+                  </div>
+                  <button className="rounded-lg bg-forest px-3 py-2 text-[10px] font-semibold text-white" onClick={() => void editPdf()} disabled={busy || !automationPdf}>Edit and download PDF</button>
+                </div>
+              </div>
+            </section>
+
             <section className="rounded-xl border border-[#e8ede9] bg-white p-5 shadow-soft">
               <h2 className="text-sm font-semibold text-ink">Start a draft</h2>
               <form className="mt-4 space-y-3" onSubmit={(event) => void createDraft(event)}>

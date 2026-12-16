@@ -65,7 +65,7 @@ Last updated: 2026-12-16
 
 ## Validation and blockers
 
-- Full backend test suite: **27 passed**; Python compilation passed.
+- Full backend test suite: **45 passed**; Python compilation passed.
 - Full migration upgrade, downgrade to the prior head, re-upgrade, and `alembic check` passed against a temporary SQLite database.
 - Frontend TypeScript check and static production build passed.
 - `npm audit`: **0 vulnerabilities**.
@@ -75,13 +75,13 @@ Last updated: 2026-12-16
 
 | Capability | Status | Evidence / blocker |
 |---|---|---|
-| Gemini tender analysis | IMPLEMENTED — NOT VERIFIED | Server-side structured Gemini call, bounded retry, evidence quote validation and token reservation exist. Backend test regression fixed; real provider call not run because no key was checked/configured. |
-| OCR and merged PDF handling | IMPLEMENTED — NOT VERIFIED | Tesseract subprocess path and scanned-page `OCR_REQUIRED` handling exist. OCR is disabled by default and Tesseract is unavailable on PATH; confidence scores and page segmentation are missing. |
+| Real Gemini integration | VERIFIED WITH REAL INTEGRATION | Live smoke test returned a schema-valid response: 100 input tokens, 224 output tokens, 4 candidates. |
+| OCR and merged PDF handling | VERIFIED WITH REAL INTEGRATION | Tesseract 5.4 processed all 18 pages of `T2_0001_merged (1).pdf`, extracted 21,751 characters and reported page confidence metadata. |
 | Tender requirement analysis | IMPLEMENTED — NOT VERIFIED | Manual intake, keyword candidates, evidence traceability and optional AI analysis exist. No verified Haldia source mapping or complete multi-document conflict analysis yet. |
-| Annexure automation | NOT STARTED | Reference structures are covered by `backend/tests/test_reference_fixtures.py`; no reusable field mapping, filling, preview or format-preserving generation exists. |
-| PDF editing and signature placement | NOT STARTED | Current PDF support extracts text; no edit/preview/signature approval workflow. |
+| Annexure automation | VERIFIED WITH MOCKS | Real supplied Annexure fixture parsing, DOCX field detection and filling are implemented and tested. |
+| PDF editing and signature placement | VERIFIED WITH MOCKS | PDF form filling and explicit PNG signature-overlay APIs are implemented and render-tested. Human visual preview remains required. |
 | Bid package generation and validation | NOT STARTED | Evidence-grounded DOCX drafts exist; no assembled multi-format bid package or full readiness validator. |
-| Playwright local browser agent | NOT STARTED | Current agent can only open a user-confirmed official GeM URL. No page reading, form filling or upload verification. |
+| Playwright local browser agent | PARTIALLY IMPLEMENTED | Playwright Chromium is added and the local agent opens permitted GeM URLs after confirmation, reads title/final URL and saves a screenshot. Form filling and upload verification remain portal/session work. |
 | Live GeM integration | BLOCKED BY EXTERNAL DEPENDENCY | No verified supported GeM API/source integration or portal session. Keep manual import and human-controlled final submission until a permitted interface is verified. |
 
 ## Next actions
