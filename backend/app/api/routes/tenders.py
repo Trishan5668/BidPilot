@@ -50,6 +50,7 @@ from app.services.tender_ai_analysis import (
     AIAnalysisUnavailable,
     analyze_tender_text,
     estimate_cost_microusd,
+    locate_evidence_quote,
 )
 from app.services.document_ingestion import (
     InvalidDocumentContent,

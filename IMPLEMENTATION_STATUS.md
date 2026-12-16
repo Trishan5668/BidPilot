@@ -71,6 +71,19 @@ Last updated: 2026-12-16
 - `npm audit`: **0 vulnerabilities**.
 - Tauri configuration inspection passed, but native Rust compilation cannot complete until the Windows SDK libraries are installed in the build environment.
 
+## Directive capability status (2026-12-16 checkout review)
+
+| Capability | Status | Evidence / blocker |
+|---|---|---|
+| Gemini tender analysis | IMPLEMENTED — NOT VERIFIED | Server-side structured Gemini call, bounded retry, evidence quote validation and token reservation exist. Backend test regression fixed; real provider call not run because no key was checked/configured. |
+| OCR and merged PDF handling | IMPLEMENTED — NOT VERIFIED | Tesseract subprocess path and scanned-page `OCR_REQUIRED` handling exist. OCR is disabled by default and Tesseract is unavailable on PATH; confidence scores and page segmentation are missing. |
+| Tender requirement analysis | IMPLEMENTED — NOT VERIFIED | Manual intake, keyword candidates, evidence traceability and optional AI analysis exist. No verified Haldia source mapping or complete multi-document conflict analysis yet. |
+| Annexure automation | NOT STARTED | Reference structures are covered by `backend/tests/test_reference_fixtures.py`; no reusable field mapping, filling, preview or format-preserving generation exists. |
+| PDF editing and signature placement | NOT STARTED | Current PDF support extracts text; no edit/preview/signature approval workflow. |
+| Bid package generation and validation | NOT STARTED | Evidence-grounded DOCX drafts exist; no assembled multi-format bid package or full readiness validator. |
+| Playwright local browser agent | NOT STARTED | Current agent can only open a user-confirmed official GeM URL. No page reading, form filling or upload verification. |
+| Live GeM integration | BLOCKED BY EXTERNAL DEPENDENCY | No verified supported GeM API/source integration or portal session. Keep manual import and human-controlled final submission until a permitted interface is verified. |
+
 ## Next actions
 
 1. Configure and verify a private S3-compatible bucket and operational policies before production deployment.
