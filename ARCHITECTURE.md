@@ -39,7 +39,7 @@ Production deployment must terminate HTTPS at the hosting edge, use a unique sec
 
 ## Company Intelligence Vault
 
-Vault routes verify company membership for each operation and restrict writes to owner/admin/editor roles. Uploads are size-limited, filename-sanitized, content-checked, and extracted locally for PDF, DOCX, and XLSX. Images and image-only pages are marked OCR-required; the API does not claim that OCR or AI extraction occurred. Source quotes and pages are checked against extracted text. Facts remain unverified until explicitly reviewed, and a document version change invalidates prior human verification. Revisions retain source-version references.
+Vault routes verify company membership for each operation and restrict writes to owner/admin/editor roles. Uploads are size-limited, filename-sanitized, content-checked, and extracted locally for PDF, DOCX, and XLSX. Optional Tesseract OCR and ClamAV scanning are controlled by operator settings; both are required by production configuration, but neither service is provisioned by this repository. When OCR is disabled, scanned pages and images are explicitly marked as needing OCR. Facts remain unverified until explicitly reviewed, and a document version change invalidates prior human verification. Revisions retain source-version references.
 
 Development/tests use atomic writes to a private local directory. Production configuration rejects local storage and requires an S3-compatible bucket and explicit credentials. Keep the bucket private and configure its access policy, encryption, lifecycle, backups, and recovery outside this application; no bucket, credentials, scanning service, or backup system is provisioned here. The service does not provide malware scanning or signed URLs.
 
@@ -47,7 +47,7 @@ SQLite is intended only for local development and tests. PostgreSQL is the share
 
 ## Tender intelligence
 
-Tender intake is user-entered and tenant-scoped; the API does not fetch external URLs or connect to GeM. Tender files use the private storage adapter and the existing PDF, DOCX, and XLSX extraction pipeline with source locators. The preliminary analysis is a bounded local keyword scan that returns exact evidence fragments as unverified candidates; it does not determine legal eligibility or imply a complete review. Users must explicitly record a requirement after reviewing its source.
+Tender intake is user-entered and tenant-scoped; the API does not fetch external URLs or connect to GeM. Tender files use the private storage adapter and the existing PDF, DOCX, and XLSX extraction pipeline with source locators. The preliminary analysis is a bounded local keyword scan that returns exact evidence fragments as unverified candidates; users must explicitly record a requirement after reviewing its source. Optional Gemini analysis is operator-disabled by default and requires separate user consent to external processing. Candidate quotations are checked against the selected tender document before they can be used as evidence; AI output remains a review aid, not a legal determination.
 
 Corrigenda are recorded with their source reference and optional linked tender document. If an amendment supplies a revised closing date, that date becomes the tender's current closing date while the amendment remains in history. No portal polling or automatic source verification is performed.
 
@@ -59,17 +59,23 @@ Tender requirements can be marked mandatory or optional and configured with dete
 
 The rules run locally in the API without AI or external portal calls. The schema migration refuses to invent authorship for existing eligibility reports and rejects duplicate product-source links before enforcing uniqueness.
 
-## Document generation and approvals
+## Document automation and approvals
 
-The API renders a deterministic DOCX from user-authored sections and current human-verified Vault facts or documents. Drafts are visibly marked for human review, their source snapshot and file hash are retained in immutable version records, and downloads are tenant-scoped. Internal approval requires an authorized member other than the requester; it is an internal workflow decision, not a legal determination. No model or external service generates content.
+The API renders a deterministic DOCX from user-authored sections and current human-verified Vault facts or documents. Drafts are visibly marked for human review, their source snapshot and file hash are retained in immutable version records, and downloads are tenant-scoped. Internal approval requires an authorized member other than the requester; it is an internal workflow decision, not a legal determination.
 
-## AI gateway
+Template automation recognizes placeholders and labeled blank/populated fields across body paragraphs, split runs, tables, headers, and footers. Semantic keys and mandatory/conditional/optional/declaration classifications support human mapping. Replacements edit text nodes instead of rebuilding paragraphs, retaining the existing OOXML formatting and structure. Populated sample fields must be replaced with explicitly sourced values or explicitly cleared; sample-value removal also scrubs matching repeated text. Declarations require individual owner/admin confirmation and are never inferred from field presence.
 
-AI provider/model/usage tables are placeholders for later work. No provider adapter, credential management, AI call, cost calculation, quota enforcement, or fallback behavior is implemented. No supplied model catalog or price is treated as verified live configuration.
+PDF automation fills existing form widgets or accepts page-coordinate text placements. Preview output includes page dimensions and widget metadata for the UI's positioning overlay. The API validates field values, page count, text/field placement, signature image location, output integrity, and rendered pages. A PNG signature is only a human-authorized visual overlay—not a cryptographic or legally valid digital signature.
+
+The bid-readiness endpoint combines extraction state, requirement source traceability, configured company document categories, the latest saved eligibility result, approved document state, and participation status. ZIP creation requires a review-ready workflow, current verified company files, approved generated files, all configured required company document categories, and an exact user-declared set of ZIP items. The ZIP contains only those files. Users must still identify mandatory tender annexures and visually review the package; the service does not infer a complete legal submission list.
+
+## AI provider controls
+
+Gemini is the only AI provider. `AI_ENABLED` defaults to false and production configuration does not turn it on automatically. An operator must configure the server-side Gemini key and a positive per-company monthly token budget; each analysis request also requires an explicit user confirmation before tender text is sent externally. The API reserves tokens before the request, records usage, and blocks exhausted budgets. Price settings are optional operator-supplied estimates, not verified prices. There is no Bedrock integration or automatic provider fallback.
 
 ## Local agent and guided participation
 
-The local Python agent authenticates with a one-time device token whose hash is stored server-side. It connects outbound over WSS, receives company-scoped queued work, reports checkpoints and results, and supports cancellation/recovery. The only allowed action is opening an HTTPS URL on `gem.gov.in` after a second, interactive local confirmation. It does not read page content, use Playwright, receive portal credentials/cookies, fill forms, or submit bids. No live portal API or GeM import is implemented.
+The local Python agent authenticates with a one-time device token whose hash is stored server-side. It connects outbound over WSS, receives company-scoped queued work, reports checkpoints and results, and supports cancellation/recovery. Playwright opens only an HTTPS URL on `gem.gov.in` after local confirmation. A persistent local Chromium profile retains the user's browser session; the agent returns visible page text, filtered form metadata, a screenshot hash, and security-challenge status. Portal credentials are not transmitted to BidPilot. The current action allowlist supports page opening and reading only; it does not fill forms, upload files, bypass CAPTCHA/OTP/MFA, perform digital signing, execute declarations, or submit bids. No live portal API or GeM import is implemented.
 
 Guided participation links a tender, a current eligibility report that is not `NOT_READY`, and an independently approved document. Humans must affirm every preparation checklist item, an independent owner/admin reviews readiness, and event/audit history is retained. The final state is recorded only when a user attests that they submitted externally and enters the reference. The API does not perform that submission.
 

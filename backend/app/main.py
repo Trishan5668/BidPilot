@@ -43,6 +43,7 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["Authorization", "Content-Type", "X-Requested-With"],
+    expose_headers=["X-PDF-Page-Count", "X-PDF-Page-Size", "X-PDF-Widgets"],
 )
 app.state.limiter = auth.limiter
 

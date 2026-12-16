@@ -157,7 +157,8 @@ export default function AgentWorkspace({ companies }: { companies: Company[] }) 
           <h1 className="mt-2 text-3xl font-semibold tracking-tight text-ink">Connect a user-controlled device.</h1>
           <p className="mt-2 max-w-3xl text-sm leading-6 text-[#78857e]">
             The agent makes an outbound authenticated connection, asks before opening a GeM source,
-            and cannot read page content, enter credentials, fill forms, or submit bids.
+            then captures visible page text and safe form metadata for review. It cannot enter credentials,
+            fill forms, upload documents, or submit bids.
           </p>
         </div>
         <select className={`${inputClass} md:w-64`} value={companyId} onChange={(event) => setCompanyId(event.target.value)} aria-label="Select company">
@@ -239,20 +240,56 @@ export default function AgentWorkspace({ companies }: { companies: Company[] }) 
           <div className="mt-3 space-y-2">
             {jobs.map((job) => (
               <div key={job.id} className="flex items-center justify-between gap-3 rounded-lg border border-[#edf1ee] p-3">
-                <div className="min-w-0">
-                  <p className="truncate text-xs font-medium text-ink">{String(job.payload.tender_title ?? job.kind)}</p>
-                  <p className="mt-1 text-[9px] text-[#87938c]">{job.kind.replace(/_/g, " ")} · {new Date(job.created_at).toLocaleString()}</p>
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="truncate text-xs font-medium text-ink">{String(job.payload.tender_title ?? job.kind)}</p>
+                      <p className="mt-1 text-[9px] text-[#87938c]">{job.kind.replace(/_/g, " ")} · {new Date(job.created_at).toLocaleString()}</p>
+                    </div>
+                    <span className="flex shrink-0 items-center gap-2">
+                      <span className="rounded-full bg-[#f0f3f1] px-2 py-1 text-[9px] font-medium text-[#65736c]">{job.status}</span>
+                      {job.status === "queued" && <button className="text-[9px] font-semibold text-[#9b5b47] hover:underline" onClick={() => void cancelJob(job.id)} disabled={busy}>Cancel</button>}
+                    </span>
+                  </div>
+                  {job.result && (
+                    <div className="mt-3 space-y-2 border-t border-[#edf1ee] pt-3">
+                      <p className="text-[9px] font-semibold text-[#68766e]">
+                        {job.result.page_content_read === true
+                          ? `Visible page text captured · ${typeof job.result.page_content_character_count === "number" ? job.result.page_content_character_count : 0} characters`
+                          : "No visible page text was captured"}
+                      </p>
+                      {job.result.security_challenge_detected === true && (
+                        <p className="rounded bg-[#fff4e5] p-2 text-[9px] text-[#8a682e]">
+                          A CAPTCHA, OTP, MFA, or signature-related challenge may be present. Continue manually in the browser; the agent will not interact with it.
+                        </p>
+                      )}
+                      {typeof job.result.visible_text === "string" && (
+                        <pre className="max-h-40 overflow-auto whitespace-pre-wrap rounded bg-[#f8faf8] p-2 text-[9px] leading-4 text-[#526158]">
+                          {job.result.visible_text}
+                        </pre>
+                      )}
+                      {Array.isArray(job.result.visible_field_metadata) && (
+                        <details className="text-[9px] text-[#65736c]">
+                          <summary className="cursor-pointer font-medium">Safe visible form metadata</summary>
+                          <pre className="mt-2 max-h-32 overflow-auto whitespace-pre-wrap rounded bg-[#f8faf8] p-2">
+                            {JSON.stringify(job.result.visible_field_metadata, null, 2)}
+                          </pre>
+                        </details>
+                      )}
+                      {typeof job.result.screenshot_sha256 === "string" && (
+                        <p className="break-all text-[8px] text-[#87938c]">
+                          Screenshot remains on this device · SHA-256 {job.result.screenshot_sha256}
+                        </p>
+                      )}
+                    </div>
+                  )}
                 </div>
-                <span className="flex shrink-0 items-center gap-2">
-                  <span className="rounded-full bg-[#f0f3f1] px-2 py-1 text-[9px] font-medium text-[#65736c]">{job.status}</span>
-                  {job.status === "queued" && <button className="text-[9px] font-semibold text-[#9b5b47] hover:underline" onClick={() => void cancelJob(job.id)} disabled={busy}>Cancel</button>}
-                </span>
               </div>
             ))}
             {!jobs.length && <p className="text-xs text-[#87938c]">No guided agent tasks for this company.</p>}
           </div>
           <p className="mt-4 border-t border-[#edf1ee] pt-3 text-[9px] leading-4 text-[#9aa49e]">
-            The current allowlist supports only opening HTTPS pages on gem.gov.in. No portal data is read, and no credentials, uploads, legal declarations, or submissions are automated.
+            Only confirmed HTTPS GeM pages can be opened and read. Credentials stay in the local browser profile. CAPTCHA, OTP, MFA, digital signatures, uploads, legal declarations, and final submissions are never automated.
           </p>
         </section>
       </div>

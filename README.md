@@ -1,78 +1,88 @@
 # BidPilot AI
 
-BidPilot AI is a desktop-first workspace for managing client companies, company evidence, tender intelligence, bid-document drafts, and human-led participation. The implementation covers the **Milestone 1 foundation** through **Milestone 7 Guided Participation**. Users can manage products with linked company evidence, configure deterministic tender requirement rules, compare current reviewed evidence, generate source-grounded DOCX drafts, request independent approvals, and coordinate human-controlled bid preparation. Tender intake remains manual; the app does not connect to an AI provider or perform portal actions. OCR and malware scanning are not implemented.
+BidPilot is a company-isolated bid-preparation workspace that connects tender intake, source extraction, requirement review, verified Company Vault evidence, deterministic eligibility, document preparation, approvals, and guided participation. It supports human-reviewed DOCX annexure population, PDF form/coordinate editing, tender readiness checks, and exact-selection ZIP packaging. It does not decide legal eligibility or submit bids.
+
+## What is implemented
+
+- Tenant-scoped companies, Company Vault, tenders, tender documents, requirement records, products, eligibility reports, generated documents, approvals, participation, and a local browser agent.
+- Local PDF/DOCX/XLSX extraction. Optional local Tesseract OCR and ClamAV scanning are controlled by operator configuration.
+- Optional Gemini tender analysis with schema validation, evidence-quote checking, token accounting, a per-company monthly token budget, and per-request user consent for external processing. **Gemini is the only AI provider; AI is off by default.**
+- DOCX field/template analysis across paragraphs, split runs, tables, headers, and footers; semantic mapping, explicit field evidence, declaration confirmation, safe removal of sample values, and formatting-preserving replacements.
+- PDF interactive field filling and coordinate-based text placement, rendered page preview and position selection, output validation, and explicitly authorized PNG signature overlays. A PNG is a visual overlay, not a cryptographic or legally valid digital signature.
+- Bid readiness checks aggregate source-traceable mandatory requirements, extraction state, configured current company evidence, saved eligibility, and independently approved bid documents. ZIP creation verifies selected company evidence and approved documents and contains exactly the declared file selection.
+- The local agent opens a confirmed GeM source in a persistent local Chromium profile and returns visible text and safe form metadata. It does not fill forms or upload documents.
+
+## Important boundaries
+
+- Tender intake is user-controlled; there is no live GeM import or portal API integration.
+- AI is not enabled automatically. Operators must explicitly configure and approve Gemini use; each request also needs user consent. Read [COST_CONTROL.md](./COST_CONTROL.md) and [ENVIRONMENT_SETUP.md](./ENVIRONMENT_SETUP.md).
+- Readiness is decision support. Requirement source matching is evidence traceability, not legal interpretation or a determination of eligibility.
+- DOCX/PDF output and ZIP packages still require human visual review. Mandatory annexures must be identified and selected by a user; the application does not infer a complete legal submission list from the portal.
+- CAPTCHA, OTP, MFA, digital-signature steps, legal declarations, and final bid submission remain human-controlled. Never treat a visual signature image as a valid digital signature.
+- Development defaults do not provision paid services or cloud infrastructure. Production requires operator-managed private S3-compatible storage, PostgreSQL, HTTPS, SMTP, ClamAV, and OCR.
 
 ## Architecture
 
-- `frontend/`: static-exportable Next.js, React, TypeScript, and Tailwind desktop UI.
-- `src-tauri/`: Tauri desktop shell configuration.
+- `frontend/`: Next.js, React, TypeScript, and Tailwind UI; statically exportable for desktop packaging.
+- `src-tauri/`: Tauri desktop shell.
 - `backend/`: FastAPI service, SQLAlchemy models, Alembic migrations, and tests.
-- PostgreSQL is the intended hosted database; SQLite is supported for local development and tests.
-- Local document storage is for development only. Production requires configured private S3-compatible storage; no cloud bucket or credentials are provisioned by this repository.
+- SQLite is supported locally; PostgreSQL is the hosted target. Private local storage is for development/tests; production requires configured private S3-compatible storage.
 
-See [ARCHITECTURE.md](./ARCHITECTURE.md) for boundaries and security decisions.
+See [ARCHITECTURE.md](./ARCHITECTURE.md) for workflow boundaries and data flow.
 
 ## Prerequisites
 
-- Node.js 20.9 or newer and npm.
-- Python 3.11 or newer.
-- For a packaged Tauri desktop build: Rust and the Windows WebView2 / Visual Studio C++ build prerequisites documented by Tauri.
-- PostgreSQL for shared or production deployments (optional for local development).
+- Node.js 20.9+ and npm.
+- Python 3.11+.
+- PostgreSQL for shared/production deployment (optional locally).
+- Tesseract and language data only when local OCR is enabled.
+- ClamAV only when malware scanning is enabled.
+- Rust, WebView2, and Windows C++ build prerequisites for a packaged Tauri build.
 
 ## Installation
 
-1. Copy `backend/.env.example` to `backend/.env` and set a unique `SECRET_KEY` (at least 32 characters). Do not commit `.env`.
-2. Install backend dependencies and migrate the database:
+1. Copy `backend/.env.example` to `backend/.env`. Replace `SECRET_KEY` with a unique random value of at least 32 characters. Keep secrets out of Git.
+2. Install backend dependencies and migrate from `backend/`:
 
    ```powershell
-   cd backend
    python -m venv .venv
    .\.venv\Scripts\Activate.ps1
    pip install -r requirements.txt
    alembic upgrade head
    ```
 
-3. Install frontend dependencies:
+3. Copy `frontend/.env.example` to `frontend/.env.local`, configure `NEXT_PUBLIC_API_BASE_URL` if needed, and install frontend dependencies from `frontend/`:
 
    ```powershell
-   cd ..\frontend
    npm install
    ```
 
+See [ENVIRONMENT_SETUP.md](./ENVIRONMENT_SETUP.md) for all settings and optional integration activation.
+
 ## Local development
 
-Start the backend from `backend/`:
+Start the API from `backend/`:
 
 ```powershell
 uvicorn app.main:app --reload
 ```
 
-Start the frontend in a second terminal from `frontend/`:
+Start the UI from `frontend/`:
 
 ```powershell
 npm run dev
 ```
 
-Open the frontend at `http://localhost:3000`. The API listens at `http://localhost:8000`; its OpenAPI page is at `/docs`. Create an account in the UI, add a client company, then use Company Team, Company Vault, Tender Intelligence, Product Catalogue, Eligibility Reports, Documents & Approvals, Local Agent, and Guided Participation.
+Open `http://localhost:3000`; the API listens at `http://localhost:8000` and OpenAPI docs are at `/docs`. Create an account and company, then use Company Vault, Tender Intelligence, Product Catalogue, Eligibility Reports, Documents & Approvals, Local Agent, and Guided Participation.
 
-## Running the local agent
+## Optional Gemini analysis
 
-The optional local agent can connect outbound over WSS and open an HTTPS `gem.gov.in` source URL only after a person confirms locally. From `backend/`, run `python -m app.local_agent` in the configured Python environment, then enter the service WebSocket URL and one-time device token. The agent does not read page content, use portal credentials or cookies, fill forms, handle CAPTCHA/OTP, or submit bids. Never treat its narrow source-opening action as a live GeM integration.
+An operator must review provider privacy/retention terms and cost, set a server-side `GEMINI_API_KEY`, set `AI_ENABLED=true`, and configure a positive `AI_MONTHLY_TOKEN_LIMIT`. Users must separately confirm external processing for each tender document they submit for analysis. No key belongs in frontend environment variables. Gemini is the only provider; no Bedrock or automatic fallback is configured.
 
-## Desktop build
+## Local browser agent
 
-After installing Rust, the Windows SDK, and the platform build prerequisites, open a Visual Studio 2022 Developer PowerShell/Command Prompt, then from `frontend/` run:
+The agent connects outbound to BidPilot with a one-time device token and opens an explicitly queued HTTPS GeM URL only after a local confirmation. It stores a persistent Chromium profile and screenshots in the current user's local application data. It reads visible page text and safe form metadata after the user confirms; it does not fill forms, upload, bypass portal security controls, execute legal declarations, or submit bids.
 
-```powershell
-npm run tauri:build
-```
+## Testing and status
 
-The desktop app calls the configured remote API. For local desktop development, configure its API URL and the backend CORS origin for the Tauri webview origin. Never place backend or AI-provider secrets in frontend variables.
-
-## Testing
-
-See [TESTING.md](./TESTING.md) for commands and current coverage. The backend tests use an isolated SQLite database; the frontend production build type-checks and statically exports the UI.
-
-## Current scope
-
-Live GeM import, AI-based analysis, OCR, and malware scanning are not implemented. Document approval and participation readiness are internal workflow checkpoints, not legal determinations; final portal entry, declarations, payment, submission, and confirmation remain human actions. See [IMPLEMENTATION_STATUS.md](./IMPLEMENTATION_STATUS.md) for current boundaries and deployment requirements.
+See [TESTING.md](./TESTING.md) for commands, coverage, verification levels, and known limitations. See [IMPLEMENTATION_STATUS.md](./IMPLEMENTATION_STATUS.md) for current implementation and real-integration status.

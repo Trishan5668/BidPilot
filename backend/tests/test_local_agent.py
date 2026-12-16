@@ -6,7 +6,7 @@ from starlette.websockets import WebSocketDisconnect
 from app.api.routes.agent import _official_tender_url
 from app.db.models import AgentDevice
 from app.db.session import SessionLocal
-from app.local_agent import _official_url
+from app.local_agent import OpenTenderSourceJob, _official_url, _page_data
 
 
 def _register_and_login(client, email):
@@ -43,6 +43,60 @@ def test_agent_source_allowlist_and_token_storage():
     assert not _official_tender_url("https://other.gov.in/")
     assert _official_url("https://bidplus.gem.gov.in/tender/123")
     assert not _official_url("http://gem.gov.in/tender/123")
+
+
+def test_agent_reports_visible_text_and_filters_sensitive_fields():
+    result = _page_data(
+        "  Tender details   upload required ",
+        [
+            {"type": "text", "label": "Bidder name"},
+            {"type": "password", "label": "Password"},
+            {"type": "text", "label": "One-time code"},
+            {"type": "file", "label": "Upload document"},
+        ],
+    )
+
+    assert result["page_content_read"] is True
+    assert result["visible_text"] == "Tender details upload required"
+    assert result["page_content_character_count"] == len("Tender details upload required")
+    assert result["security_challenge_detected"] is False
+    assert result["visible_field_metadata"] == [{"type": "text", "label": "Bidder name"}]
+
+
+def test_agent_marks_empty_text_and_detects_security_challenges():
+    empty_page = _page_data(" \n ", [])
+    challenge_page = _page_data("Please enter your one-time password to proceed.", [])
+
+    assert empty_page["page_content_read"] is False
+    assert challenge_page["page_content_read"] is True
+    assert challenge_page["security_challenge_detected"] is True
+
+
+def test_agent_task_parser_accepts_only_the_typed_page_open_action():
+    job = OpenTenderSourceJob.model_validate(
+        {
+            "id": "job-id",
+            "kind": "open_tender_source",
+            "status": "queued",
+            "payload": {
+                "action": "open_tender_source",
+                "url": "https://gem.gov.in/tender/1",
+                "tender_title": "Reference tender",
+                "tender_id": "tender-id",
+            },
+        }
+    )
+
+    assert job.id == "job-id"
+    assert job.payload.url == "https://gem.gov.in/tender/1"
+    with pytest.raises(ValueError):
+        OpenTenderSourceJob.model_validate(
+            {
+                "id": "job-id",
+                "kind": "submit_bid",
+                "payload": {"url": "https://gem.gov.in/tender/1"},
+            }
+        )
 
 
 def test_local_agent_can_only_poll_company_scoped_explicit_source_jobs(client):

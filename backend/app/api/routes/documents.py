@@ -1,10 +1,14 @@
 import hashlib
-import logging
+import io
 import json
-from datetime import datetime, timezone
+import logging
+import math
+import re
+import zipfile
+from datetime import UTC, datetime
 from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, Response, status
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Response, UploadFile, status
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 from starlette.responses import Response as StarletteResponse
@@ -15,6 +19,7 @@ from app.db.models import (
     AuditLog,
     Company,
     CompanyDocument,
+    CompanyMember,
     CompanyRole,
     DocumentVersion,
     GeneratedDocument,
@@ -29,16 +34,21 @@ from app.db.session import get_db
 from app.schemas.documents import (
     ApprovalDecision,
     ApprovalRead,
+    BidPackageCreate,
     GeneratedDocumentCreate,
     GeneratedDocumentRead,
     GeneratedDocumentVersionRead,
 )
-from app.services.document_generation import build_draft_docx
+from app.services.bid_orchestrator import build_bid_readiness
 from app.services.document_automation import (
+    FieldValue,
+    PDFFieldPlacement,
     analyze_docx_template,
     edit_pdf,
     fill_docx_template,
+    render_pdf_page,
 )
+from app.services.document_generation import build_draft_docx
 from app.services.eligibility import is_current_document, is_current_verified_fact
 from app.services.storage import (
     StorageObjectNotFound,
@@ -51,6 +61,7 @@ logger = logging.getLogger(__name__)
 READ_ROLES = {CompanyRole.owner, CompanyRole.admin, CompanyRole.editor, CompanyRole.viewer}
 WRITE_ROLES = {CompanyRole.owner, CompanyRole.admin, CompanyRole.editor}
 APPROVER_ROLES = {CompanyRole.owner, CompanyRole.admin}
+MAX_BID_PACKAGE_BYTES = 100 * 1024 * 1024
 
 
 def _require_company(
@@ -87,7 +98,7 @@ def _source_snapshot(
     company_id: str,
     payload: GeneratedDocumentCreate,
 ) -> tuple[list[dict[str, object]], list[dict[str, object]]]:
-    today = datetime.now(timezone.utc).date()
+    today = datetime.now(UTC).date()
     all_sources: dict[tuple[str, str], dict[str, object]] = {}
     sections: list[dict[str, object]] = []
 
@@ -303,6 +314,27 @@ def create_generated_document(
     return generated_document
 
 
+def _safe_package_filename(filename: str) -> str:
+    basename = filename.replace("\\", "/").rsplit("/", 1)[-1].strip()
+    safe_name = re.sub(r"[\x00-\x1f<>:\"/\\|?*]", "_", basename).strip(" .")
+    reserved_names = {
+        "CON",
+        "PRN",
+        "AUX",
+        "NUL",
+        *(f"COM{index}" for index in range(1, 10)),
+        *(f"LPT{index}" for index in range(1, 10)),
+    }
+    if not safe_name:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "A selected package document has an invalid filename",
+        )
+    if safe_name.split(".", 1)[0].upper() in reserved_names:
+        safe_name = f"_{safe_name}"
+    return safe_name
+
+
 @router.get(
     "/companies/{company_id}/generated-documents",
     response_model=list[GeneratedDocumentRead],
@@ -487,7 +519,10 @@ def download_generated_document_version(
     try:
         content = get_storage().get_bytes(version.storage_key)
     except StorageObjectNotFound as exc:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "Generated document content not found") from exc
+        raise HTTPException(
+            status.HTTP_404_NOT_FOUND,
+            "Generated document content not found",
+        ) from exc
     except StorageUnavailable as exc:
         raise HTTPException(
             status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -518,7 +553,10 @@ def download_generated_document(
     try:
         content = get_storage().get_bytes(generated_document.storage_key)
     except StorageObjectNotFound as exc:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "Generated document content not found") from exc
+        raise HTTPException(
+            status.HTTP_404_NOT_FOUND,
+            "Generated document content not found",
+        ) from exc
     except StorageUnavailable as exc:
         raise HTTPException(
             status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -537,6 +575,205 @@ def download_generated_document(
             ),
             "Content-Length": str(len(content)),
         },
+    )
+
+
+@router.post("/companies/{company_id}/tenders/{tender_id}/bid-package")
+def download_bid_package(
+    company_id: str,
+    tender_id: str,
+    payload: BidPackageCreate,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> Response:
+    _require_company(db, company_id, user, roles=WRITE_ROLES)
+    tender = (
+        db.query(Tender)
+        .filter_by(id=tender_id, company_id=company_id)
+        .one_or_none()
+    )
+    if tender is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Tender not found")
+    readiness = build_bid_readiness(
+        db,
+        company_id=company_id,
+        tender=tender,
+        today=datetime.now(UTC).date(),
+    )
+    if readiness["readiness"] != "READY_FOR_HUMAN_REVIEW":
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            "The bid package is blocked until workflow gaps are reviewed: "
+            + "; ".join(readiness["blocking_gaps"]),
+        )
+
+    selected_pairs = [(item.source_type, item.source_id) for item in payload.items]
+    if len(set(selected_pairs)) != len(selected_pairs):
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "A source document cannot be added to the package more than once",
+        )
+
+    storage = get_storage()
+    package_buffer = io.BytesIO()
+    filenames: set[str] = set()
+    total_bytes = 0
+    selected_company_categories: set[str] = set()
+    selected_generated_ids: set[str] = set()
+    try:
+        with zipfile.ZipFile(package_buffer, "w", compression=zipfile.ZIP_STORED) as archive:
+            for item in payload.items:
+                if item.source_type == "company_document":
+                    source = (
+                        db.query(CompanyDocument)
+                        .filter_by(id=item.source_id, company_id=company_id)
+                        .one_or_none()
+                    )
+                    if source is None:
+                        raise HTTPException(
+                            status.HTTP_404_NOT_FOUND,
+                            "A selected company document was not found",
+                        )
+                    if not is_current_document(source, datetime.now(UTC).date()):
+                        raise HTTPException(
+                            status.HTTP_409_CONFLICT,
+                            f"Company document {item.key} is not current and human-verified",
+                        )
+                    selected_company_categories.add(source.document_type)
+                    storage_key = source.storage_key
+                    filename = source.filename
+                else:
+                    source = (
+                        db.query(GeneratedDocument)
+                        .filter_by(id=item.source_id, company_id=company_id)
+                        .one_or_none()
+                    )
+                    if source is None:
+                        raise HTTPException(
+                            status.HTTP_404_NOT_FOUND,
+                            "A selected generated document was not found",
+                        )
+                    if source.tender_id not in {None, tender_id}:
+                        raise HTTPException(
+                            status.HTTP_422_UNPROCESSABLE_CONTENT,
+                            f"Generated document {item.key} belongs to another tender",
+                        )
+                    if source.status != "approved":
+                        raise HTTPException(
+                            status.HTTP_409_CONFLICT,
+                            f"Generated document {item.key} must be independently approved",
+                        )
+                    selected_generated_ids.add(source.id)
+                    storage_key = source.storage_key
+                    filename = f"{source.title}.docx"
+
+                archive_name = _safe_package_filename(filename)
+                normalized_name = archive_name.casefold()
+                if normalized_name in filenames:
+                    raise HTTPException(
+                        status.HTTP_422_UNPROCESSABLE_CONTENT,
+                        "Selected documents must have unique filenames in the package",
+                    )
+                filenames.add(normalized_name)
+                try:
+                    document_bytes = storage.get_bytes(storage_key)
+                except StorageObjectNotFound as exc:
+                    raise HTTPException(
+                        status.HTTP_404_NOT_FOUND,
+                        "A selected private document is unavailable",
+                    ) from exc
+                except StorageUnavailable as exc:
+                    raise HTTPException(
+                        status.HTTP_503_SERVICE_UNAVAILABLE,
+                        "Private document storage is unavailable",
+                    ) from exc
+                total_bytes += len(document_bytes)
+                if total_bytes > MAX_BID_PACKAGE_BYTES:
+                    raise HTTPException(
+                        status.HTTP_413_CONTENT_TOO_LARGE,
+                        "The selected bid package exceeds the 100 MiB limit",
+                    )
+                archive.writestr(archive_name, document_bytes)
+    except zipfile.LargeZipFile as exc:
+        raise HTTPException(
+            status.HTTP_413_CONTENT_TOO_LARGE,
+            "The selected bid package exceeds the supported ZIP limits",
+        ) from exc
+
+    missing_categories = (
+        set(readiness["required_company_document_categories"])
+        - selected_company_categories
+    )
+    if missing_categories:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "The package is missing required current company evidence categories: "
+            + ", ".join(sorted(missing_categories)),
+        )
+    approved_tender_document_ids = {
+        row[0]
+        for row in db.query(GeneratedDocument.id)
+        .filter_by(company_id=company_id, tender_id=tender_id, status="approved")
+        .all()
+    }
+    if not approved_tender_document_ids.issubset(selected_generated_ids):
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "Every independently approved tender-specific generated document must be included",
+        )
+    if not selected_generated_ids:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "Include at least one independently approved generated bid document",
+        )
+
+    db.add(
+        AuditLog(
+            user_id=user.id,
+            company_id=company_id,
+            action="bid_package.downloaded",
+            resource_type="tender",
+            resource_id=tender_id,
+            details={
+                "item_count": len(payload.items),
+                "required_item_count": len(payload.required_item_keys),
+                "source_types": sorted({item.source_type for item in payload.items}),
+            },
+        )
+    )
+    db.commit()
+    content = package_buffer.getvalue()
+    return StarletteResponse(
+        content=content,
+        media_type="application/zip",
+        headers={
+            "Content-Disposition": 'attachment; filename="bid-package.zip"',
+            "Content-Length": str(len(content)),
+            "Cache-Control": "private, no-store",
+        },
+    )
+
+
+@router.get("/companies/{company_id}/tenders/{tender_id}/bid-readiness")
+def get_bid_readiness(
+    company_id: str,
+    tender_id: str,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict:
+    _require_company(db, company_id, user)
+    tender = (
+        db.query(Tender)
+        .filter_by(id=tender_id, company_id=company_id)
+        .one_or_none()
+    )
+    if tender is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Tender not found")
+    return build_bid_readiness(
+        db,
+        company_id=company_id,
+        tender=tender,
+        today=datetime.now(UTC).date(),
     )
 
 
@@ -684,6 +921,82 @@ def decide_document_approval(
     return approval
 
 
+def _validated_field_values(
+    db: Session,
+    company_id: str,
+    raw_values: object,
+) -> dict[str, FieldValue]:
+    if not isinstance(raw_values, dict):
+        raise ValueError("Field values must be a JSON object")
+    values: dict[str, FieldValue] = {}
+    for key, raw in raw_values.items():
+        if not isinstance(key, str) or not isinstance(raw, dict):
+            raise ValueError("Each field value must include source and confirmation metadata")
+        value = raw.get("value")
+        source_kind = raw.get("source_kind")
+        explicitly_confirmed = raw.get("explicitly_confirmed")
+        if (
+            not isinstance(value, str)
+            or not value.strip()
+            or len(value) > 2_000
+            or explicitly_confirmed is not True
+        ):
+            raise ValueError(f"{key} must have a nonblank value and explicit human confirmation")
+        if source_kind == "verified_company_fact":
+            fact_id = raw.get("source_id")
+            if not isinstance(fact_id, str):
+                raise ValueError(f"{key} must identify its company fact source")
+            fact = db.get(VerifiedFact, fact_id)
+            if (
+                fact is None
+                or fact.company_id != company_id
+                or not is_current_verified_fact(
+                    db, fact, company_id, datetime.now(UTC).date()
+                )
+            ):
+                raise ValueError(
+                    f"{key} does not reference current verified evidence for this company"
+                )
+            evidence_text = fact.supporting_text or json.dumps(
+                fact.normalized_value or fact.fact_value,
+                ensure_ascii=False,
+                sort_keys=True,
+            )
+            if value.casefold() not in evidence_text.casefold():
+                raise ValueError(f"{key} value is not present in its verified source evidence")
+            source_label = f"verified_company_fact:{fact.id}"
+        elif source_kind == "human_confirmed":
+            source_label = "human-confirmed input"
+        else:
+            raise ValueError(f"{key} has an unsupported evidence source")
+        values[key] = FieldValue(
+            value=value.strip(),
+            source_kind=source_kind,
+            source_label=source_label,
+            explicitly_confirmed=True,
+        )
+    return values
+
+
+def _json_string_set(raw: str, label: str) -> set[str]:
+    try:
+        values = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"{label} must be a JSON array") from exc
+    if not isinstance(values, list) or not all(isinstance(value, str) for value in values):
+        raise ValueError(f"{label} must be a JSON array of strings")
+    return set(values)
+
+
+def _coordinates(raw: object, label: str) -> tuple[float, float, float, float]:
+    if not isinstance(raw, list) or len(raw) != 4:
+        raise ValueError(f"{label} must contain four coordinates")
+    values = [float(value) for value in raw]
+    if not all(math.isfinite(value) for value in values):
+        raise ValueError(f"{label} coordinates must be finite numbers")
+    return values[0], values[1], values[2], values[3]
+
+
 @router.post("/companies/{company_id}/document-automation/analyze-docx")
 async def analyze_docx_template_endpoint(
     company_id: str,
@@ -721,11 +1034,17 @@ async def analyze_docx_template_endpoint(
                 "label": field.label,
                 "locator": field.locator,
                 "required": field.required,
-                "value": field.value,
+                "field_type": field.field_type,
+                "semantic_key": field.semantic_key,
+                "prepopulated": field.prepopulated,
+                "requires_human_confirmation": field.requires_human_confirmation,
+                "review_excerpt": field.review_excerpt,
             }
             for field in analysis.fields
         ],
         "missing_fields": analysis.missing_fields,
+        "prepopulated_fields": analysis.prepopulated_fields,
+        "declarations_requiring_confirmation": analysis.declarations_requiring_confirmation,
     }
 
 
@@ -734,24 +1053,48 @@ async def fill_docx_template_endpoint(
     company_id: str,
     file: UploadFile = File(...),
     values: str = Form("{}"),
+    confirmed_declarations: str = Form("[]"),
+    clear_prepopulated: str = Form("[]"),
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> Response:
     _require_company(db, company_id, user, roles=WRITE_ROLES)
     try:
-        mapping = json.loads(values)
-        if not isinstance(mapping, dict) or not all(
-            isinstance(key, str) and isinstance(value, str)
-            for key, value in mapping.items()
-        ):
-            raise ValueError("Values must be a JSON object of string fields")
-    except json.JSONDecodeError as exc:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Values must be valid JSON") from exc
+        mapping = _validated_field_values(db, company_id, json.loads(values))
+        confirmations = _json_string_set(confirmed_declarations, "Declaration confirmations")
+        cleared = _json_string_set(clear_prepopulated, "Pre-populated field clearing")
+    except (json.JSONDecodeError, ValueError) as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
     content = await file.read(25 * 1024 * 1024)
     try:
-        filled, analysis = fill_docx_template(file.filename or "template.docx", content, mapping)
+        template_analysis = analyze_docx_template(file.filename or "template.docx", content)
+        known_fields = {field.key for field in template_analysis.fields}
+        if not set(mapping).issubset(known_fields):
+            raise ValueError("Field map contains keys that are not in this template")
+        if confirmations:
+            member = (
+                db.query(CompanyMember)
+                .filter_by(company_id=company_id, user_id=user.id)
+                .one_or_none()
+            )
+            if member is None or member.role not in {CompanyRole.owner, CompanyRole.admin}:
+                raise ValueError("Only a company owner or admin can confirm legal declarations")
+        filled, analysis = fill_docx_template(
+            file.filename or "template.docx",
+            content,
+            mapping,
+            confirmed_declarations=confirmations,
+            clear_prepopulated=cleared,
+        )
     except (ValueError, KeyError) as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
+    unresolved = sorted(set(analysis.missing_fields + analysis.prepopulated_fields))
+    if unresolved:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            "The document is still incomplete; map or explicitly clear every listed field: "
+            + ", ".join(unresolved),
+        )
     db.add(
         AuditLog(
             user_id=user.id,
@@ -763,6 +1106,9 @@ async def fill_docx_template_endpoint(
                 "filename": file.filename,
                 "field_count": len(analysis.fields),
                 "missing_fields": analysis.missing_fields,
+                "source_kinds": sorted({value.source_kind for value in mapping.values()}),
+                "confirmed_declaration_count": len(confirmations),
+                "cleared_prepopulated_count": len(cleared),
             },
         )
     )
@@ -783,6 +1129,8 @@ async def edit_pdf_endpoint(
     company_id: str,
     file: UploadFile = File(...),
     field_values: str = Form("{}"),
+    placements: str = Form("[]"),
+    signature_authorized: bool = Form(False),
     signature_page: int | None = Form(None),
     signature_rect: str | None = Form(None),
     signature: UploadFile | None = File(None),
@@ -791,31 +1139,97 @@ async def edit_pdf_endpoint(
 ) -> Response:
     _require_company(db, company_id, user, roles=WRITE_ROLES)
     try:
-        mapping = json.loads(field_values)
-        if not isinstance(mapping, dict) or not all(
-            isinstance(key, str) and isinstance(value, str)
-            for key, value in mapping.items()
-        ):
-            raise ValueError("Field values must be a JSON object of string fields")
+        raw_fields = json.loads(field_values)
+        field_mapping = _validated_field_values(db, company_id, raw_fields)
+        raw_placements = json.loads(placements)
+        if not isinstance(raw_placements, list):
+            raise ValueError("PDF placements must be a JSON array")
+        placement_mapping: dict[str, FieldValue] = {}
+        for item in raw_placements:
+            if not isinstance(item, dict) or not isinstance(item.get("key"), str):
+                raise ValueError("Each PDF placement must have a field key")
+            placement_mapping[item["key"]] = FieldValue(
+                value=item.get("value", ""),
+                source_kind=item.get("source_kind", ""),
+                source_label="",
+                explicitly_confirmed=item.get("explicitly_confirmed") is True,
+            )
+        verified_placements = _validated_field_values(
+            db,
+            company_id,
+            {
+                key: {
+                    "value": value.value,
+                    "source_kind": value.source_kind,
+                    "explicitly_confirmed": value.explicitly_confirmed,
+                    "source_id": next(
+                        (
+                            item.get("source_id")
+                            for item in raw_placements
+                            if item.get("key") == key
+                        ),
+                        None,
+                    ),
+                }
+                for key, value in placement_mapping.items()
+            },
+        )
+        pdf_placements = []
+        for item in raw_placements:
+            key = item["key"]
+            if key not in verified_placements:
+                raise ValueError(f"{key} placement has no verified or explicitly confirmed value")
+            page_number = item.get("page_number")
+            if not isinstance(page_number, int):
+                raise ValueError(f"{key} placement needs a page and four coordinates")
+            pdf_placements.append(
+                PDFFieldPlacement(
+                    key=key,
+                    page_number=page_number,
+                    rectangle=_coordinates(item.get("rectangle"), f"{key} placement"),
+                    value=verified_placements[key].value,
+                )
+            )
         rect = None
         if signature_rect:
-            rect_values = json.loads(signature_rect)
-            if not isinstance(rect_values, list) or len(rect_values) != 4:
-                raise ValueError("Signature rectangle must contain four coordinates")
-            rect = tuple(float(value) for value in rect_values)
+            rect = _coordinates(json.loads(signature_rect), "Signature rectangle")
     except (json.JSONDecodeError, ValueError) as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
 
-    content = await file.read(25 * 1024 * 1024)
-    signature_content = await signature.read(5 * 1024 * 1024) if signature is not None else None
+    content = await file.read(25 * 1024 * 1024 + 1)
+    if len(content) > 25 * 1024 * 1024:
+        raise HTTPException(status.HTTP_413_CONTENT_TOO_LARGE, "The PDF exceeds the 25 MiB limit")
+    signature_content = await signature.read(5 * 1024 * 1024 + 1) if signature is not None else None
+    if signature_content is not None and len(signature_content) > 5 * 1024 * 1024:
+        raise HTTPException(
+            status.HTTP_413_CONTENT_TOO_LARGE,
+            "The signature image exceeds the 5 MiB limit",
+        )
+    if signature is not None and not signature_authorized:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "Explicit signatory authorization is required before signature placement",
+        )
+    if signature is not None:
+        member = (
+            db.query(CompanyMember)
+            .filter_by(company_id=company_id, user_id=user.id)
+            .one_or_none()
+        )
+        if member is None or member.role not in {CompanyRole.owner, CompanyRole.admin}:
+            raise HTTPException(
+                status.HTTP_403_FORBIDDEN,
+                "Only a company owner or admin can authorize signature placement",
+            )
     try:
         result = edit_pdf(
-            file.filename or "document.pdf",
             content,
-            mapping,
+            {key: value.value for key, value in field_mapping.items()},
+            placements=pdf_placements,
             signature_png=signature_content,
             signature_page=signature_page,
             signature_rect=rect,
+            signature_authorized=signature_authorized,
         )
     except ValueError as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
@@ -831,6 +1245,10 @@ async def edit_pdf_endpoint(
                 "page_count": result.page_count,
                 "fields_filled": result.fields_filled,
                 "signature_placed": result.signature_placed,
+                "signature_authorized": signature_authorized if result.signature_placed else False,
+                "signature_page": result.signature_page,
+                "signature_rectangle": result.signature_rectangle,
+                "rendered_page_count": result.rendered_page_count,
             },
         )
     )
@@ -842,5 +1260,46 @@ async def edit_pdf_endpoint(
         headers={
             "Content-Disposition": f'attachment; filename="edited-{safe_name}"',
             "Content-Length": str(len(result.content)),
+        },
+    )
+
+
+@router.post("/companies/{company_id}/document-automation/preview-pdf")
+async def preview_pdf_page_endpoint(
+    company_id: str,
+    file: UploadFile = File(...),
+    page_number: int = Form(1),
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> Response:
+    _require_company(db, company_id, user)
+    content = await file.read(25 * 1024 * 1024 + 1)
+    if len(content) > 25 * 1024 * 1024:
+        raise HTTPException(status.HTTP_413_CONTENT_TOO_LARGE, "The PDF exceeds the 25 MiB limit")
+    try:
+        png, page_count, widgets, page_size = render_pdf_page(
+            content,
+            page_number,
+        )
+    except ValueError as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
+    db.add(
+        AuditLog(
+            user_id=user.id,
+            company_id=company_id,
+            action="pdf_document.previewed",
+            resource_type="pdf_document",
+            resource_id=None,
+            details={"page_number": page_number, "page_count": page_count},
+        )
+    )
+    db.commit()
+    return StarletteResponse(
+        content=png,
+        media_type="image/png",
+        headers={
+            "X-PDF-Page-Count": str(page_count),
+            "X-PDF-Page-Size": json.dumps(page_size),
+            "X-PDF-Widgets": json.dumps(widgets, separators=(",", ":")),
         },
     )

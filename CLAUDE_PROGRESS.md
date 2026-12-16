@@ -2,27 +2,33 @@
 
 Updated: 2026-12-16
 
-## Completed this work unit
+## Implemented in this hardening pass
 
-- Real Gemini smoke test passed with structured output and token usage.
-- Real Tesseract OCR passed on all 18 pages of `T2_0001_merged (1).pdf` (21,751 characters).
-- Added DOCX annexure analysis/population and PDF form/signature editing.
-- Added tenant-scoped document-automation API routes and Document Centre controls.
-- Added Playwright Chromium support to the local agent for permitted GeM URL reading and screenshots.
-
-- Fixed a production-path `NameError` in the authenticated tender AI analysis route by importing `locate_evidence_quote`.
-- Added fixture characterization tests for the supplied DOCX, XLSX and scanned PDF references. The merged fixture is `T2_0001_merged (1).pdf` in this checkout; the exact unsuffixed filename cited in the directive is not present.
-- Confirmed the all-image 18-page merged PDF is surfaced as `OCR_REQUIRED` (not silently empty) while OCR is disabled, and page numbers remain available in the extraction source map.
-- Added the current implementation assessment to `CLAUDE_IMPLEMENTATION_ROADMAP.md`.
+- DOCX analysis/population covers body paragraphs, split runs, tables, headers, footers, placeholders, and ordinary labeled blanks/populated values. Field classes and semantic keys are exposed to the UI; declaration confirmation and sample-value clearing/replacement are explicit. Replacements retain OOXML paragraph/table structure and run formatting.
+- PDF editing supports interactive fields and coordinate text placement. The Document Centre previews pages, displays form metadata, maps clicks to PDF points, shows a placement overlay, requires explicit owner/admin signature-image authorization, and labels PNG signatures as visual overlays.
+- Preview page dimensions/widget metadata are exposed to the browser through CORS. Output verification covers PDF integrity, page rendering/count, form values, text placement, and signature image position.
+- Bid readiness now aggregates traceable tender-source quotes, extraction state, configured current company document categories, saved eligibility plus fresh deterministic rule outcomes, generated-document approval, and participation state.
+- ZIP assembly is tenant-scoped and requires a review-ready workflow, current verified company files, approved documents, configured required categories, a declared exact file selection, unique safe filenames, and bounded size. An offline integration test exercises the supplied tender and annexure with explicitly marked mock seller data.
+- The local agent has a typed single-action allowlist, persistent local Chromium profile, visible-page text and safe form metadata extraction, accurate `page_content_read` status, challenge reporting, local screenshots, and guaranteed browser-context cleanup. The UI displays captured results. It does not fill/upload or bypass portal controls.
+- Reconciled the product documentation for Gemini-only AI, operator-controlled enablement, local OCR/ClamAV requirements, package limitations, and human-controlled portal/legal actions.
 
 ## Verification
 
-- `python -m pytest -q` in `backend/`: 45 passed; two existing Starlette deprecation warnings.
-- `python -m pytest tests/test_reference_fixtures.py -q` in `backend/`: 2 passed.
-- Tesseract is installed and OCR was verified on the primary merged fixture.
-- Gemini live smoke test passed; no key was printed or persisted.
-- GeM portal automation and visual document inspection remain blocked on portal access/visual review.
+- Backend: 57 automated tests passed; Python compilation passed.
+- Targeted Ruff checks on all changed backend modules and tests passed.
+- Fresh temporary SQLite migration upgrade and `alembic check` passed with no drift.
+- Frontend typecheck and production static build passed.
+- The offline integration test opens the actual generated DOCX and PDF files and asserts the exact ZIP member list and company boundary.
 
-## Next task
+## Verification distinctions
 
-Configure and verify Tesseract, add page-level confidence to OCR results, then implement reusable template field extraction/preview for the actual annexure formats. Verify Haldia tender identity against extracted source pages before calling it the primary end-to-end fixture.
+- Mocked/fixture verification: DOCX, PDF, agent metadata, readiness/package, and company-isolation tests; mock seller evidence is clearly identified.
+- Historical real integrations: Gemini smoke test returned structured output (100 input/224 output tokens, 4 candidates); Tesseract 5.4 processed the 18-page scanned fixture (21,751 characters, page confidence metadata). Neither external integration was called in the current test run.
+- End-to-end: no real GeM account, page session, form fill, upload verification, final submission, or legally valid signature was exercised. The offline backend pipeline is not a live procurement end-to-end.
+- DOCX pixel rendering was not available; the tests check structural/formatting invariants and still require human visual review.
+
+## Remaining work
+
+- Portal form mapping, user-supervised filling, upload verification, checkpoints/recovery, and screenshots in the workflow remain unimplemented; only opening/reading a confirmed official page is allowed.
+- Tender-specific mandatory annexure sets are not inferred automatically. A human must identify them and review exact ZIP contents.
+- Tesseract, ClamAV, S3, SMTP, and Gemini remain operator-managed, configuration-gated integrations; no infrastructure or paid services were provisioned.

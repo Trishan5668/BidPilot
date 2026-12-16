@@ -1,12 +1,16 @@
 "use client";
 
-import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
+import { FormEvent, MouseEvent, useCallback, useEffect, useMemo, useState } from "react";
 import {
   apiDownload,
+  apiDownloadRequest,
   apiRequest,
   apiUploadDownload,
+  apiUploadWithHeaders,
   Company,
   CompanyDocument,
+  BidReadiness,
+  DocumentTemplateAnalysis,
   DocumentApproval,
   DraftSectionInput,
   GeneratedDocument,
@@ -54,9 +58,28 @@ export default function DocumentsWorkspace({ companies }: { companies: Company[]
   const [automationPdf, setAutomationPdf] = useState<File | null>(null);
   const [automationSignature, setAutomationSignature] = useState<File | null>(null);
   const [automationValues, setAutomationValues] = useState("{}");
+  const [pdfFieldValues, setPdfFieldValues] = useState("{}");
   const [automationPage, setAutomationPage] = useState("1");
   const [automationRect, setAutomationRect] = useState("72,300,220,340");
-  const [automationAnalysis, setAutomationAnalysis] = useState("");
+  const [automationAnalysis, setAutomationAnalysis] = useState<DocumentTemplateAnalysis | null>(null);
+  const [confirmedDeclarations, setConfirmedDeclarations] = useState<string[]>([]);
+  const [clearedPrepopulated, setClearedPrepopulated] = useState<string[]>([]);
+  const [previewUrl, setPreviewUrl] = useState("");
+  const [previewPage, setPreviewPage] = useState(1);
+  const [previewedPage, setPreviewedPage] = useState<number | null>(null);
+  const [previewPageCount, setPreviewPageCount] = useState(0);
+  const [previewPageSize, setPreviewPageSize] = useState<[number, number] | null>(null);
+  const [pdfWidgets, setPdfWidgets] = useState<Array<{ name: string; rect: number[]; value?: string }>>([]);
+  const [placementLabel, setPlacementLabel] = useState("");
+  const [placementValue, setPlacementValue] = useState("");
+  const [placementSourceKind, setPlacementSourceKind] = useState<"verified_company_fact" | "human_confirmed">("human_confirmed");
+  const [placementFactId, setPlacementFactId] = useState("");
+  const [placementPosition, setPlacementPosition] = useState<[number, number] | null>(null);
+  const [placementWidth, setPlacementWidth] = useState("180");
+  const [placementHeight, setPlacementHeight] = useState("24");
+  const [signatureAuthorized, setSignatureAuthorized] = useState(false);
+  const [packageItemKeys, setPackageItemKeys] = useState<string[]>([]);
+  const [bidReadiness, setBidReadiness] = useState<BidReadiness | null>(null);
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -64,10 +87,21 @@ export default function DocumentsWorkspace({ companies }: { companies: Company[]
     "w-full rounded-lg border border-[#dfe6e1] bg-white px-3 py-2.5 text-xs text-ink outline-none focus:border-forest";
 
   useEffect(() => {
+    return () => {
+      if (previewUrl) URL.revokeObjectURL(previewUrl);
+    };
+  }, [previewUrl]);
+
+  useEffect(() => {
     if (!companies.some((company) => company.id === companyId)) {
       setCompanyId(companies[0]?.id ?? "");
     }
   }, [companies, companyId]);
+
+  useEffect(() => {
+    setPackageItemKeys([]);
+    setBidReadiness(null);
+  }, [companyId, tenderId]);
 
   const loadWorkspace = useCallback(async () => {
     if (!companyId) {
@@ -134,6 +168,29 @@ export default function DocumentsWorkspace({ companies }: { companies: Company[]
   const selected = useMemo(
     () => drafts.find((draft) => draft.id === selectedId) ?? null,
     [drafts, selectedId],
+  );
+  const packageSources = useMemo(
+    () => [
+      ...documents.filter(isCurrent).map((document) => ({
+        key: `company_document:${document.id}`,
+        source_type: "company_document" as const,
+        source_id: document.id,
+        label: `${document.filename} · verified Vault evidence`,
+      })),
+      ...drafts
+        .filter(
+          (document) =>
+            document.status === "approved" &&
+            (document.tender_id === null || document.tender_id === tenderId),
+        )
+        .map((document) => ({
+          key: `generated_document:${document.id}`,
+          source_type: "generated_document" as const,
+          source_id: document.id,
+          label: `${document.title}.docx · independently approved`,
+        })),
+    ],
+    [documents, drafts, tenderId],
   );
 
   useEffect(() => {
@@ -318,15 +375,12 @@ export default function DocumentsWorkspace({ companies }: { companies: Company[]
     try {
       const form = new FormData();
       form.set("file", automationTemplate);
-      const result = await apiRequest<Record<string, unknown>>(
+      const result = await apiRequest<DocumentTemplateAnalysis>(
         `/companies/${companyId}/document-automation/analyze-docx`,
         { method: "POST", body: form },
       );
-      setAutomationAnalysis(
-        `${String(result.field_count ?? (result.fields as unknown[] | undefined)?.length ?? 0)} fields; missing: ${
-          Array.isArray(result.missing_fields) ? result.missing_fields.join(", ") : "none"
-        }`,
-      );
+      setAutomationAnalysis(result);
+      setConfirmedDeclarations([]);
     } catch (cause) {
       setError(messageFrom(cause));
     } finally {
@@ -342,6 +396,8 @@ export default function DocumentsWorkspace({ companies }: { companies: Company[]
       const form = new FormData();
       form.set("file", automationTemplate);
       form.set("values", automationValues);
+      form.set("confirmed_declarations", JSON.stringify(confirmedDeclarations));
+      form.set("clear_prepopulated", JSON.stringify(clearedPrepopulated));
       const blob = await apiUploadDownload(
         `/companies/${companyId}/document-automation/fill-docx`,
         form,
@@ -359,6 +415,66 @@ export default function DocumentsWorkspace({ companies }: { companies: Company[]
     }
   }
 
+  async function previewPdf() {
+    if (!companyId || !automationPdf) return;
+    setBusy(true);
+    setError("");
+    try {
+      const form = new FormData();
+      form.set("file", automationPdf);
+      const requestedPage = previewPage;
+      form.set("page_number", String(requestedPage));
+      const { blob, headers } = await apiUploadWithHeaders(
+        `/companies/${companyId}/document-automation/preview-pdf`,
+        form,
+      );
+      const pageSize = JSON.parse(headers.get("X-PDF-Page-Size") ?? "null") as
+        | [number, number]
+        | null;
+      const widgets = JSON.parse(headers.get("X-PDF-Widgets") ?? "[]") as Array<{
+        name: string;
+        rect: number[];
+        value?: string;
+      }>;
+      setPreviewUrl(URL.createObjectURL(blob));
+      setPreviewedPage(requestedPage);
+      setPreviewPageCount(Number(headers.get("X-PDF-Page-Count") ?? 0));
+      setPreviewPageSize(pageSize);
+      setPdfWidgets(widgets);
+      setPlacementPosition(null);
+    } catch (cause) {
+      setError(messageFrom(cause));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function choosePdfPlacement(event: MouseEvent<HTMLImageElement>) {
+    if (!previewPageSize || previewedPage === null || !placementLabel.trim()) return;
+    const bounds = event.currentTarget.getBoundingClientRect();
+    const scale = Math.min(
+      bounds.width / previewPageSize[0],
+      bounds.height / previewPageSize[1],
+    );
+    const renderedWidth = previewPageSize[0] * scale;
+    const renderedHeight = previewPageSize[1] * scale;
+    const offsetX = (bounds.width - renderedWidth) / 2;
+    const offsetY = (bounds.height - renderedHeight) / 2;
+    const displayX = event.clientX - bounds.left - offsetX;
+    const displayY = event.clientY - bounds.top - offsetY;
+    if (
+      displayX < 0 ||
+      displayY < 0 ||
+      displayX > renderedWidth ||
+      displayY > renderedHeight
+    ) {
+      return;
+    }
+    const x = displayX / scale;
+    const y = displayY / scale;
+    setPlacementPosition([Math.round(x), Math.round(y)]);
+  }
+
   async function editPdf() {
     if (!companyId || !automationPdf) return;
     setBusy(true);
@@ -366,10 +482,35 @@ export default function DocumentsWorkspace({ companies }: { companies: Company[]
     try {
       const form = new FormData();
       form.set("file", automationPdf);
-      form.set("field_values", automationValues);
+      form.set("field_values", pdfFieldValues);
+      if (placementPosition && placementLabel.trim()) {
+        form.set(
+          "placements",
+          JSON.stringify([
+            {
+              key: placementLabel.trim(),
+              page_number: previewedPage ?? previewPage,
+              rectangle: [
+                placementPosition[0],
+                placementPosition[1],
+                placementPosition[0] + Number(placementWidth),
+                placementPosition[1] + Number(placementHeight),
+              ],
+              value: placementValue,
+              source_kind: placementSourceKind,
+              source_id: placementSourceKind === "verified_company_fact" ? placementFactId : null,
+              explicitly_confirmed: placementSourceKind === "human_confirmed",
+            },
+          ]),
+        );
+      }
       if (automationSignature) {
+        if (!signatureAuthorized) {
+          throw new Error("Explicit authorization is required before placing a signature image.");
+        }
         form.set("signature", automationSignature);
         form.set("signature_page", automationPage);
+        form.set("signature_authorized", "true");
         form.set(
           "signature_rect",
           JSON.stringify(automationRect.split(",").map((value) => Number(value.trim()))),
@@ -383,6 +524,56 @@ export default function DocumentsWorkspace({ companies }: { companies: Company[]
       const anchor = window.document.createElement("a");
       anchor.href = url;
       anchor.download = `edited-${automationPdf.name}`;
+      anchor.click();
+      URL.revokeObjectURL(url);
+    } catch (cause) {
+      setError(messageFrom(cause));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function checkBidReadiness() {
+    if (!companyId || !tenderId) return;
+    setBusy(true);
+    setError("");
+    try {
+      const readiness = await apiRequest<BidReadiness>(
+        `/companies/${companyId}/tenders/${tenderId}/bid-readiness`,
+      );
+      setBidReadiness(readiness);
+    } catch (cause) {
+      setError(messageFrom(cause));
+      setBidReadiness(null);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function downloadBidPackage() {
+    if (!companyId || !tenderId || bidReadiness?.readiness !== "READY_FOR_HUMAN_REVIEW") return;
+    const items = packageSources.filter((source) => packageItemKeys.includes(source.key));
+    if (!items.length) {
+      setError("Select the exact verified evidence and approved bid documents required in the package.");
+      return;
+    }
+    setBusy(true);
+    setError("");
+    try {
+      const blob = await apiDownloadRequest(
+        `/companies/${companyId}/tenders/${tenderId}/bid-package`,
+        {
+          method: "POST",
+          body: JSON.stringify({
+            items,
+            required_item_keys: items.map((item) => item.key),
+          }),
+        },
+      );
+      const url = URL.createObjectURL(blob);
+      const anchor = window.document.createElement("a");
+      anchor.href = url;
+      anchor.download = "bid-package.zip";
       anchor.click();
       URL.revokeObjectURL(url);
     } catch (cause) {
@@ -408,6 +599,7 @@ export default function DocumentsWorkspace({ companies }: { companies: Company[]
           value={companyId}
           onChange={(event) => {
             setCompanyId(event.target.value);
+            setTenderId("");
             setSelectedId("");
           }}
           aria-label="Select company"
@@ -434,23 +626,274 @@ export default function DocumentsWorkspace({ companies }: { companies: Company[]
               <div className="mt-4 grid gap-3 md:grid-cols-2">
                 <div className="space-y-2 rounded-lg border border-[#edf1ee] p-3">
                   <p className="text-[10px] font-semibold text-[#68766e]">DOCX template</p>
-                  <input className={inputClass} type="file" accept=".docx" onChange={(event) => setAutomationTemplate(event.target.files?.[0] ?? null)} />
-                  <textarea className={inputClass} value={automationValues} onChange={(event) => setAutomationValues(event.target.value)} rows={4} aria-label="Template field values JSON" />
+                  <input
+                    className={inputClass}
+                    type="file"
+                    accept=".docx"
+                    onChange={(event) => {
+                      setAutomationTemplate(event.target.files?.[0] ?? null);
+                      setAutomationAnalysis(null);
+                      setConfirmedDeclarations([]);
+                      setClearedPrepopulated([]);
+                    }}
+                  />
+                  <p className="text-[9px] leading-4 text-[#78857e]">
+                    Map values as JSON with value, source_kind, source_id (for verified facts), and explicitly_confirmed: true. Example: {"{"}"company_name":{"{"}"value":"Acme Ltd","source_kind":"human_confirmed","explicitly_confirmed":true{"}"}{"}"}
+                  </p>
+                  <textarea
+                    className={inputClass}
+                    value={automationValues}
+                    onChange={(event) => setAutomationValues(event.target.value)}
+                    rows={5}
+                    aria-label="Template field values JSON"
+                  />
                   <div className="flex gap-2">
                     <button className="rounded-lg border border-[#dfe8e1] px-3 py-2 text-[10px] font-semibold text-forest" onClick={() => void analyzeTemplate()} disabled={busy || !automationTemplate}>Analyze</button>
-                    <button className="rounded-lg bg-forest px-3 py-2 text-[10px] font-semibold text-white" onClick={() => void fillTemplate()} disabled={busy || !automationTemplate}>Fill and download</button>
+                    <button className="rounded-lg bg-forest px-3 py-2 text-[10px] font-semibold text-white" onClick={() => void fillTemplate()} disabled={busy || !automationTemplate || !automationAnalysis}>Fill and download</button>
                   </div>
-                  {automationAnalysis && <p className="text-[9px] text-[#65736c]">{automationAnalysis}</p>}
+                  {automationAnalysis && (
+                    <div className="max-h-64 space-y-3 overflow-y-auto rounded-lg bg-[#f8faf8] p-3 text-[9px] text-[#65736c]">
+                      <p>
+                        {automationAnalysis.fields.length} fields · {automationAnalysis.table_count} tables ·{" "}
+                        {automationAnalysis.paragraph_count} paragraphs
+                      </p>
+                      <div>
+                        <p className="font-semibold text-ink">Detected fields and location</p>
+                        {automationAnalysis.fields.map((field) => (
+                          <p key={`${field.key}-${field.locator}`} className="mt-1 break-words">
+                            <span className="font-medium">{field.label}</span> · {field.field_type}
+                            {field.prepopulated ? " · contains existing value" : ""}
+                            {" · "}{field.key}
+                          </p>
+                        ))}
+                      </div>
+                      {automationAnalysis.prepopulated_fields.length > 0 && (
+                        <fieldset className="rounded border border-[#e4e9e5] p-2">
+                          <legend className="px-1 font-semibold text-ink">Existing values to clear</legend>
+                          {automationAnalysis.prepopulated_fields.map((key) => (
+                            <label key={key} className="mt-1 flex items-start gap-2">
+                              <input
+                                type="checkbox"
+                                checked={clearedPrepopulated.includes(key)}
+                                onChange={() =>
+                                  toggleValue(clearedPrepopulated, key, setClearedPrepopulated)
+                                }
+                              />
+                              <span>{key} — clear only if this example value does not apply.</span>
+                            </label>
+                          ))}
+                        </fieldset>
+                      )}
+                      {automationAnalysis.declarations_requiring_confirmation.length > 0 && (
+                        <fieldset className="rounded border border-[#e4e9e5] p-2">
+                          <legend className="px-1 font-semibold text-ink">
+                            Legal declarations — review each before confirming
+                          </legend>
+                          {automationAnalysis.declarations_requiring_confirmation.map((key) => {
+                            const field = automationAnalysis.fields.find((item) => item.key === key);
+                            return (
+                              <label key={key} className="mt-2 flex items-start gap-2">
+                                <input
+                                  type="checkbox"
+                                  checked={confirmedDeclarations.includes(key)}
+                                  onChange={() =>
+                                    toggleValue(
+                                      confirmedDeclarations,
+                                      key,
+                                      setConfirmedDeclarations,
+                                    )
+                                  }
+                                />
+                                <span>
+                                  {field?.review_excerpt ?? field?.label ?? key}
+                                  <span className="block text-[#87938c]">{field?.locator}</span>
+                                </span>
+                              </label>
+                            );
+                          })}
+                        </fieldset>
+                      )}
+                    </div>
+                  )}
                 </div>
                 <div className="space-y-2 rounded-lg border border-[#edf1ee] p-3">
-                  <p className="text-[10px] font-semibold text-[#68766e]">PDF and approved signature</p>
-                  <input className={inputClass} type="file" accept=".pdf" onChange={(event) => setAutomationPdf(event.target.files?.[0] ?? null)} />
-                  <input className={inputClass} type="file" accept=".png,.jpg,.jpeg" onChange={(event) => setAutomationSignature(event.target.files?.[0] ?? null)} />
+                  <p className="text-[10px] font-semibold text-[#68766e]">PDF preview, fields and signature</p>
+                  <input
+                    className={inputClass}
+                    type="file"
+                    accept=".pdf"
+                    onChange={(event) => {
+                      setAutomationPdf(event.target.files?.[0] ?? null);
+                      setPreviewUrl("");
+                      setPreviewedPage(null);
+                      setPreviewPage(1);
+                      setPreviewPageCount(0);
+                      setPdfWidgets([]);
+                      setPlacementPosition(null);
+                    }}
+                  />
+                  <textarea
+                    className={inputClass}
+                    value={pdfFieldValues}
+                    onChange={(event) => setPdfFieldValues(event.target.value)}
+                    rows={3}
+                    aria-label="PDF form field values JSON"
+                    placeholder='{"field_name":{"value":"...","source_kind":"human_confirmed","explicitly_confirmed":true}}'
+                  />
+                  <p className="text-[9px] leading-4 text-[#78857e]">
+                    PDF form values use the same source/confirmation metadata as DOCX fields; enter only values reviewed for this company.
+                  </p>
+                  <div className="flex gap-2">
+                    <input
+                      className={inputClass}
+                      type="number"
+                      min="1"
+                      max={previewPageCount || undefined}
+                      value={previewPage}
+                      onChange={(event) => {
+                        setPreviewPage(Number(event.target.value));
+                        setPreviewUrl("");
+                        setPreviewedPage(null);
+                        setPreviewPageSize(null);
+                        setPdfWidgets([]);
+                        setPlacementPosition(null);
+                      }}
+                      aria-label="Preview page number"
+                    />
+                    <button
+                      className="rounded-lg border border-[#dfe8e1] px-3 py-2 text-[10px] font-semibold text-forest"
+                      onClick={() => void previewPdf()}
+                      disabled={busy || !automationPdf}
+                    >
+                      Preview page
+                    </button>
+                  </div>
+                  {previewPageCount > 0 && (
+                    <p className="text-[9px] text-[#65736c]">
+                      Page {previewPage} of {previewPageCount}
+                      {previewPageSize
+                        ? ` · ${Math.round(previewPageSize[0])} × ${Math.round(previewPageSize[1])} PDF points`
+                        : ""}
+                    </p>
+                  )}
+                  {pdfWidgets.length > 0 && (
+                    <div className="rounded-lg bg-[#f8faf8] p-2 text-[9px] text-[#65736c]">
+                      <p className="font-semibold text-ink">Interactive form fields on this page</p>
+                      {pdfWidgets.map((widget) => (
+                        <p key={widget.name} className="mt-1 break-all">
+                          {widget.name}{widget.value ? ` · ${widget.value}` : ""}
+                        </p>
+                      ))}
+                    </div>
+                  )}
+                  {previewUrl && (
+                    <div className="relative">
+                      <img
+                        src={previewUrl}
+                        alt={`PDF page ${previewedPage ?? previewPage} preview`}
+                        onClick={choosePdfPlacement}
+                        className="max-h-[28rem] w-full cursor-crosshair rounded border border-[#dfe6e1] object-contain"
+                      />
+                      {placementPosition && previewPageSize && (
+                        <svg
+                          viewBox={`0 0 ${previewPageSize[0]} ${previewPageSize[1]}`}
+                          preserveAspectRatio="xMidYMid meet"
+                          className="pointer-events-none absolute inset-0 h-full w-full"
+                          aria-hidden="true"
+                        >
+                          <rect
+                            x={placementPosition[0]}
+                            y={placementPosition[1]}
+                            width={Number(placementWidth)}
+                            height={Number(placementHeight)}
+                            fill="rgba(182, 63, 47, 0.16)"
+                            stroke="#b63f2f"
+                            strokeWidth="2"
+                          />
+                        </svg>
+                      )}
+                    </div>
+                  )}
+                  <p className="text-[9px] leading-4 text-[#78857e]">
+                    For a non-interactive PDF, enter a field label and value, then click the preview to choose its top-left placement.
+                  </p>
+                  <input
+                    className={inputClass}
+                    value={placementLabel}
+                    onChange={(event) => setPlacementLabel(event.target.value)}
+                    placeholder="Placed field label"
+                  />
+                  <textarea
+                    className={inputClass}
+                    value={placementValue}
+                    onChange={(event) => setPlacementValue(event.target.value)}
+                    placeholder="Field value"
+                    rows={2}
+                  />
+                  <div className="grid grid-cols-2 gap-2">
+                    <input className={inputClass} value={placementWidth} onChange={(event) => setPlacementWidth(event.target.value)} placeholder="Width (points)" />
+                    <input className={inputClass} value={placementHeight} onChange={(event) => setPlacementHeight(event.target.value)} placeholder="Height (points)" />
+                  </div>
+                  <select
+                    className={inputClass}
+                    value={placementSourceKind}
+                    onChange={(event) =>
+                      setPlacementSourceKind(event.target.value as "verified_company_fact" | "human_confirmed")
+                    }
+                  >
+                    <option value="human_confirmed">Human-confirmed value</option>
+                    <option value="verified_company_fact">Verified company fact</option>
+                  </select>
+                  {placementSourceKind === "verified_company_fact" && (
+                    <select className={inputClass} value={placementFactId} onChange={(event) => setPlacementFactId(event.target.value)}>
+                      <option value="">Select verified fact</option>
+                      {currentFacts.map((fact) => (
+                        <option key={fact.id} value={fact.id}>{fact.fact_key} · {fact.id}</option>
+                      ))}
+                    </select>
+                  )}
+                  <p className="text-[9px] text-[#65736c]">
+                    {placementPosition
+                      ? `Selected top-left: ${placementPosition[0]}, ${placementPosition[1]} points on page ${previewedPage}.`
+                      : "Click the preview after entering a field label to set its position."}
+                  </p>
+                  <input
+                    className={inputClass}
+                    type="file"
+                    accept=".png"
+                    onChange={(event) => {
+                      setAutomationSignature(event.target.files?.[0] ?? null);
+                      setSignatureAuthorized(false);
+                    }}
+                  />
                   <div className="grid grid-cols-2 gap-2">
                     <input className={inputClass} value={automationPage} onChange={(event) => setAutomationPage(event.target.value)} placeholder="Signature page" />
                     <input className={inputClass} value={automationRect} onChange={(event) => setAutomationRect(event.target.value)} placeholder="x0,y0,x1,y1" />
                   </div>
-                  <button className="rounded-lg bg-forest px-3 py-2 text-[10px] font-semibold text-white" onClick={() => void editPdf()} disabled={busy || !automationPdf}>Edit and download PDF</button>
+                  <button
+                    className="w-full rounded-lg border border-[#dfe8e1] px-3 py-2 text-[10px] font-semibold text-forest disabled:opacity-50"
+                    onClick={() => {
+                      if (placementPosition) {
+                        setAutomationPage(String(previewedPage ?? previewPage));
+                        setAutomationRect([
+                          placementPosition[0],
+                          placementPosition[1],
+                          placementPosition[0] + Number(placementWidth),
+                          placementPosition[1] + Number(placementHeight),
+                        ].join(","));
+                      }
+                    }}
+                    disabled={!placementPosition}
+                  >
+                    Use selected position for signature
+                  </button>
+                  {automationSignature && (
+                    <label className="flex items-start gap-2 text-[9px] leading-4 text-[#68766e]">
+                      <input type="checkbox" checked={signatureAuthorized} onChange={(event) => setSignatureAuthorized(event.target.checked)} />
+                      I explicitly authorize placing this image as a visual signature overlay. This is not a legally valid digital signature.
+                    </label>
+                  )}
+                  <button className="w-full rounded-lg bg-forest px-3 py-2 text-[10px] font-semibold text-white disabled:opacity-50" onClick={() => void editPdf()} disabled={busy || !automationPdf || (Boolean(automationSignature) && !signatureAuthorized)}>Validate and download PDF</button>
                 </div>
               </div>
             </section>
@@ -488,6 +931,80 @@ export default function DocumentsWorkspace({ companies }: { companies: Company[]
                   {busy ? "Generating…" : "Generate DOCX draft"}
                 </button>
               </form>
+            </section>
+
+            <section className="rounded-xl border border-[#e8ede9] bg-white p-5 shadow-soft">
+              <h2 className="text-sm font-semibold text-ink">Bid readiness and package</h2>
+              <p className="mt-1 text-[10px] leading-5 text-[#87938c]">
+                Uses saved extraction, source-linked requirements, current Vault evidence, eligibility, and approved documents. AI analysis and final GeM submission are not run here.
+              </p>
+              <p className="mt-2 text-[10px] font-medium text-[#68766e]">
+                {tenders.find((tender) => tender.id === tenderId)?.title ?? "Select a tender in Start a draft"}
+              </p>
+              <button
+                className="mt-3 rounded-lg border border-[#dfe8e1] px-3 py-2 text-[10px] font-semibold text-forest"
+                onClick={() => void checkBidReadiness()}
+                disabled={busy || !tenderId}
+              >
+                Check workflow readiness
+              </button>
+              {bidReadiness && (
+                <div className="mt-3 space-y-3 rounded-lg bg-[#f8faf8] p-3 text-[9px] text-[#65736c]">
+                  <p className="font-semibold text-ink">
+                    {bidReadiness.readiness.replace(/_/g, " ")}
+                  </p>
+                  {bidReadiness.blocking_gaps.length > 0 && (
+                    <ul className="list-disc space-y-1 pl-4">
+                      {bidReadiness.blocking_gaps.map((gap) => <li key={gap}>{gap}</li>)}
+                    </ul>
+                  )}
+                  {bidReadiness.requirements.map((requirement) => (
+                    <p key={requirement.id} className="border-t border-[#e6ebe7] pt-2">
+                      {requirement.mandatory ? "Mandatory" : "Optional"} · {requirement.description}
+                      {" · "}{requirement.source_traceable ? "source verified" : "source needs review"}
+                    </p>
+                  ))}
+                </div>
+              )}
+              {packageSources.length > 0 && (
+                <fieldset className="mt-4 rounded-lg border border-[#edf1ee] p-3">
+                  <legend className="px-1 text-[10px] font-semibold text-[#68766e]">
+                    Exact ZIP contents
+                  </legend>
+                  {packageSources.map((source) => (
+                    <label key={source.key} className="mt-2 flex items-start gap-2 text-[9px] leading-4 text-[#68766e]">
+                      <input
+                        type="checkbox"
+                        checked={packageItemKeys.includes(source.key)}
+                        onChange={() =>
+                          toggleValue(packageItemKeys, source.key, setPackageItemKeys)
+                        }
+                      />
+                      <span>{source.label}</span>
+                    </label>
+                  ))}
+                </fieldset>
+              )}
+              {tenderId && packageSources.length === 0 && (
+                <p className="mt-3 text-[9px] text-[#87938c]">
+                  No current verified Vault files or independently approved generated documents are available for this tender.
+                </p>
+              )}
+              <button
+                className="mt-3 w-full rounded-lg bg-forest px-3 py-2 text-[10px] font-semibold text-white disabled:opacity-50"
+                onClick={() => void downloadBidPackage()}
+                disabled={
+                  busy ||
+                  !tenderId ||
+                  packageItemKeys.length === 0 ||
+                  bidReadiness?.readiness !== "READY_FOR_HUMAN_REVIEW"
+                }
+              >
+                Validate and download exact ZIP
+              </button>
+              <p className="mt-2 text-[9px] leading-4 text-[#87938c]">
+                The package is blocked until mandatory requirements have traceable tender evidence, configured company evidence is current, eligibility is review-ready, and an approved bid document exists. Human review and submission remain required.
+              </p>
             </section>
 
             <section className="rounded-xl border border-[#e8ede9] bg-white p-5 shadow-soft">

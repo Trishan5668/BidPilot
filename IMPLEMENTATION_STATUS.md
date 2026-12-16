@@ -2,96 +2,50 @@
 
 Last updated: 2026-12-16
 
-## Repository assessment
+## Current capability
 
-- The repository was a clean starter containing only `README.md`, `LICENSE`, and Git metadata; there was no application code, dependency manifest, test suite, or environment configuration to preserve.
-- Git is on `main`, tracking `origin/main`. The current checkout had no uncommitted changes at the start of this work.
-- No application secrets or environment files were present in the inspected repository.
-- Runtime tools available in the environment: Python 3.12.3, Node.js 24.15.0, npm 12.2.0, and Cargo.
-- No live infrastructure, paid services, external model APIs, procurement portal, or browser automation were contacted.
-
-## Milestones
-
-| Milestone | Status | Notes |
+| Area | Status | Implemented behavior and boundary |
 |---|---|---|
-| 0 — Repository audit | Complete | Clean starter confirmed; baseline plan and implementation status recorded. |
-| 1 — Foundation | Backend and web verified; native build blocked | Next.js/Tauri shell, FastAPI service, Argon2 password hashing, rotating refresh cookie, company membership roles, company CRUD/archive, dashboard summary, SQLAlchemy entity foundation, Alembic migration, and focused tests. The Tauri release build requires Windows SDK libraries (`kernel32.lib`) that are not installed in the current environment. |
-| 2 — Company Vault | Core implemented and verified; operational integrations remain | Tenant-scoped document APIs and UI, private local/S3-compatible storage adapters, file validation, PDF/DOCX/XLSX extraction, OCR-required signaling, source/version-linked facts, human review/revisions, expiry, duplicate detection, archive, configurable requirements, and completeness. OCR, AI extraction, malware scanning, cloud provisioning, and backups are not implemented. |
-| 3 — Tender Intelligence | Core implemented; live integrations remain | Company-scoped manual tender register, private tender documents and text extraction, source-linked requirements, bounded keyword candidates for human review, and corrigendum history with revised closing dates. No live GeM import, AI analysis, or external source verification. |
-| 4 — Eligibility and Products | Core implemented and verified; human review required | Tenant-scoped product catalogue and evidence links, reviewer-gated product specifications, structured deterministic rules, source-backed evaluations, product comparisons, and saved readiness reports. Reports are not legal determinations or final bid decisions. |
-| 5 — Document Generation | Implemented | Deterministic DOCX drafts from current human-verified Vault evidence, version history, downloads, and independent internal approvals. No AI drafting or legal-signoff automation. |
-| 6 — Local Agent | Implemented with a narrow allowlist | One-time device credentials, revocation, secure WebSocket jobs, checkpoints, reconnect recovery, and user-confirmed opening of HTTPS GeM source URLs only. No page reading, form interaction, or submission. |
-| 7 — Guided Participation | Implemented | Evidence-linked preparation, human checklist, independent reviewer, audit history, withdrawal, and manual recording of an externally completed submission. |
+| Company tenancy and Vault | Implemented | Company-scoped records and access checks; current/verified document facts; private storage adapters; local PDF/DOCX/XLSX extraction. |
+| OCR and upload scanning | Optional integrations | Local Tesseract OCR and ClamAV scanning are configuration-gated. Production configuration requires both; the repository does not provision either daemon. |
+| Tender intake and analysis | Implemented with human review | Manual tender/document intake, extraction source maps, deterministic evidence candidates, and optional Gemini analysis with explicit per-request consent and per-company monthly token budget. Gemini is the only AI provider and is disabled by default. |
+| Products and eligibility | Implemented with human review | Deterministic comparisons over current verified evidence and reviewed product data; reports are decision support, not legal determinations. |
+| DOCX annexure automation | Implemented; mock and fixture verified | Detects placeholders and labeled blank/populated fields in paragraphs, split runs, tables, headers, and footers; classifies field types; preserves OOXML formatting; blocks unsupported sample carryover and unconfirmed declarations. The user must map and review every field. |
+| PDF workflow | Implemented; mock verified | Fills existing form fields or user-positioned text; previews page dimensions and widget metadata; validates output rendering, page count, text/placement, and signature image position. PNGs are visual signature overlays only, not legal digital signatures. |
+| Readiness and ZIP assembly | Implemented; offline integration tested | Aggregates tender extraction, mandatory source-quote traceability, configured current company document categories, saved eligibility plus current deterministic rule outcomes, and approved documents. ZIP creation verifies selected inputs and exact required-item keys; only the declared files are included. Users remain responsible for identifying the full mandatory annexure list and reviewing the output. |
+| Approvals and participation | Implemented | Generated-document approval, independent participation review, human checklist, and user-attested recording of external submission. BidPilot does not submit. |
+| Local browser agent | Page-reading only | A typed action allowlist supports only a user-confirmed official GeM page open/read. Playwright uses a persistent local browser profile, extracts visible text and safe form metadata, saves screenshots locally, and flags security challenges. No form fill, upload, CAPTCHA/OTP/MFA bypass, declaration, signature, or final submission action exists. |
 
-## Implemented foundation
+## Verification levels
 
-- Public account registration and login with per-IP rate limits.
-- Short-lived signed access tokens in frontend memory; opaque refresh tokens stored hashed, set as HttpOnly cookies, and rotated.
-- Database-backed user sessions and immediate logout revocation.
-- Company create/list/read/update/archive with tenant membership filtering, role checks, owner membership on creation, and audit records.
-- Dashboard counts are sourced from persisted company, document, approval, and participation records. Metrics not yet implemented are explicitly returned and shown as unavailable rather than fabricated zeroes.
-- SQLAlchemy tables for the planned users, company memberships/documents/facts/products, tenders/requirements/eligibility, generated documents, automation/approvals/participations, audit events, agent devices/sessions, and AI configuration/usage.
-- Local SQLite configuration and a PostgreSQL-compatible migration path.
-- Static-exportable Next.js UI and minimal Tauri v2 packaging configuration.
-- Company Vault with authenticated document upload, extraction inspection, version downloads, document review/archive, source-backed fact entry and review history, expiry display, requirement management, and completeness reporting.
-- Private local development storage and an S3-compatible production adapter; production configuration refuses the local backend.
-- Content/extension validation, bounded file and OOXML checks, PDF/DOCX/XLSX text extraction with source locations, duplicate detection, and explicit OCR-required statuses for images/scanned pages.
-- Alembic migrations for vault metadata and fact source-version traceability. Facts are never marked human-verified automatically, and uploading a new version resets prior human verification.
-- Tenant-scoped Tender Intelligence API and UI for manual tender intake, official source links, private document uploads/extraction, source-backed requirements, deterministic keyword candidates, and corrigendum history.
-- Corrigendum entries retain their reference and optional source document; a manually entered revised closing date updates the current tender deadline while preserving the previous date in the amendment record.
-- Tenant-scoped product catalogue with bounded JSON specifications, company Vault source links, human review status, audit records, and review invalidation when specifications or source links change.
-- Tender requirements support mandatory/optional flags and validated rules over verified company facts, verified document categories, and reviewed product specifications. Eligibility evaluations use deterministic comparisons, retain evidence and product comparison details in timestamped reports, and explicitly require human judgment.
-- Alembic migration for product review metadata, unique product source links, requirement rules, and eligibility report authorship. It refuses to guess authorship for pre-existing eligibility reports.
-- Company owners can add or remove existing registered members; owner/admin role boundaries protect company administration. Invitations for unregistered people are not implemented.
-- Document drafts use only current human-verified facts and company documents, carry draft/review warnings, retain immutable versions, and require a different authorized member to approve. The renderer is deterministic and does not call an AI provider.
-- The local agent uses one-time device tokens stored server-side as hashes, device revocation, company-scoped queued jobs, secure WebSocket authentication, task checkpoints, completion/failure reporting, and interrupted-job recovery. Its only allowed task is to open an HTTPS `gem.gov.in` source URL after interactive local confirmation.
-- Guided participation links a tender, a non-`NOT_READY` eligibility report, and an independently approved document. All checklist assertions are human-entered; a different owner/admin reviews readiness; final submission is only recorded after a user's attestation and reference entry.
-- Participation status transitions and review actions have tenant-scoped event history and audit entries. Dashboard summary now reports pending internal approvals and participation record counts.
+### Mocked and fixture-based verification
 
-## Security observations and known gaps
+- Backend automated tests use an isolated SQLite database and mock company evidence.
+- The integration test processes the supplied searchable GeM tender PDF and `ANNEXTURE 1 TO 12.docx`, maps clearly labeled mock company data, checks source traceability and sample-identity removal, and validates the exact ZIP contents and tenant isolation.
+- PDF editing, preview metadata, rendering, form values, coordinate placement, and signature authorization use generated/mock PDFs; these do not verify a live procurement portal or a legally valid signature.
+- DOCX tests assert formatting/structure invariants, not pixel-for-pixel screenshots. A DOCX renderer was unavailable during this work; human visual review is still required.
 
-- Do not deploy until the service is behind HTTPS, a strong unique `SECRET_KEY` is configured, PostgreSQL and backups are configured, and the production CORS origins are reviewed.
-- Open self-service registration is currently enabled; a production tenant may require invitations or an owner-controlled registration policy.
-- Refresh cookies in production use `SameSite=None; Secure`; exact CORS origins and the required `X-Requested-With` header are configured to constrain cross-origin use.
-- Company owners can add/remove already-registered members, but invitations and account provisioning for unregistered team members are not implemented.
-- OCR and malware scanning are not implemented. AI-based fact extraction is not connected; users enter facts manually and review them explicitly.
-- No S3 bucket or credentials are provisioned. Production operators must configure a private bucket, least-privilege access, encryption, backups, and recovery procedures.
-- Database-level row-level security is not configured; tenant isolation is currently enforced by the API query and membership layer.
-- Tender metadata, source URLs, and corrigenda are user-entered and are not independently verified. Keyword matches are only source-backed review candidates, not eligibility decisions or legal advice; no live GeM connection or AI provider is used.
-- Eligibility reports only evaluate configured deterministic rules and currently valid, human-reviewed evidence. Missing, stale, disputed, or incomparable evidence remains unknown; reports are decision support, not legal advice or confirmation that a bid is eligible.
-- The tender migration refuses to attach pre-existing unscoped tender rows to a tenant automatically; resolve any such legacy records before applying it.
-- Device credentials can be revoked, and the WebSocket channel is authenticated; device credential rotation and broader audit coverage remain future work. AI budget controls remain unimplemented because no AI provider is called.
-- The local agent deliberately does not automate the GeM site. It can only open a verified official-source URL after a person confirms locally; users must perform every portal action themselves.
+### Real integration verification recorded earlier
 
-## Validation and blockers
+- Gemini was previously tested against the live configured Gemini service and returned schema-valid output (100 input tokens, 224 output tokens, 4 candidates). This is historical smoke-test evidence, not a current-turn or production guarantee.
+- Tesseract 5.4 was previously run against all 18 pages of `T2_0001_merged (1).pdf`, extracting 21,751 characters with page confidence metadata. This is historical local OCR verification; the fixture remains OCR-disabled by default in tests.
+- No paid infrastructure or provider was provisioned during this work.
 
-- Full backend test suite: **45 passed**; Python compilation passed.
-- Full migration upgrade, downgrade to the prior head, re-upgrade, and `alembic check` passed against a temporary SQLite database.
-- Frontend TypeScript check and static production build passed.
-- `npm audit`: **0 vulnerabilities**.
-- Tauri configuration inspection passed, but native Rust compilation cannot complete until the Windows SDK libraries are installed in the build environment.
+### End-to-end verification
 
-## Directive capability status (2026-12-16 checkout review)
+- The offline backend integration test covers the tender evidence → mock Vault evidence → annexure population → readiness → exact ZIP path.
+- No live GeM account/session, upload verification, portal checkpoint/recovery, final bid submission, or legally valid signature has been end-to-end verified.
+- No hosted PostgreSQL or remote deployment was exercised. A native Tauri package requires Windows SDK libraries not available in the prior build environment.
 
-| Capability | Status | Evidence / blocker |
-|---|---|---|
-| Real Gemini integration | VERIFIED WITH REAL INTEGRATION | Live smoke test returned a schema-valid response: 100 input tokens, 224 output tokens, 4 candidates. |
-| OCR and merged PDF handling | VERIFIED WITH REAL INTEGRATION | Tesseract 5.4 processed all 18 pages of `T2_0001_merged (1).pdf`, extracted 21,751 characters and reported page confidence metadata. |
-| Tender requirement analysis | IMPLEMENTED — NOT VERIFIED | Manual intake, keyword candidates, evidence traceability and optional AI analysis exist. No verified Haldia source mapping or complete multi-document conflict analysis yet. |
-| Annexure automation | VERIFIED WITH MOCKS | Real supplied Annexure fixture parsing, DOCX field detection and filling are implemented and tested. |
-| PDF editing and signature placement | VERIFIED WITH MOCKS | PDF form filling and explicit PNG signature-overlay APIs are implemented and render-tested. Human visual preview remains required. |
-| Bid package generation and validation | NOT STARTED | Evidence-grounded DOCX drafts exist; no assembled multi-format bid package or full readiness validator. |
-| Playwright local browser agent | PARTIALLY IMPLEMENTED | Playwright Chromium is added and the local agent opens permitted GeM URLs after confirmation, reads title/final URL and saves a screenshot. Form filling and upload verification remain portal/session work. |
-| Live GeM integration | BLOCKED BY EXTERNAL DEPENDENCY | No verified supported GeM API/source integration or portal session. Keep manual import and human-controlled final submission until a permitted interface is verified. |
+## Operator configuration
 
-## Next actions
+- AI and OCR default off. To enable Gemini, an operator must approve data processing and cost, configure `GEMINI_API_KEY`, set `AI_ENABLED=true`, and set a positive `AI_MONTHLY_TOKEN_LIMIT`; the user separately confirms external processing per analysis request.
+- To enable OCR, install Tesseract plus requested language data, then set `OCR_ENABLED=true`.
+- Production settings require private S3-compatible storage, OCR, ClamAV, SMTP, HTTPS, and operator-managed secrets. No cloud storage, scanner, model, or infrastructure is provisioned automatically.
+- See [ENVIRONMENT_SETUP.md](./ENVIRONMENT_SETUP.md) and [COST_CONTROL.md](./COST_CONTROL.md).
 
-1. Configure and verify a private S3-compatible bucket and operational policies before production deployment.
-2. Obtain explicit product/security approval before adding live GeM import, OCR, malware scanning, or provider-backed analysis; retain explicit human review and final-submission controls.
-3. Install the Windows 10/11 SDK C++ libraries, then rerun `npm run tauri:build -- --no-bundle` from `frontend/` in a Visual Studio developer shell.
+## Remaining limitations
 
-## User action required
-
-- For local API use, create `backend/.env` from `.env.example` and replace the placeholder `SECRET_KEY` with a unique random value.
-- To verify/package Tauri on this machine, install the missing Windows SDK C++ libraries, then rebuild from a Visual Studio Developer shell.
-- Local development needs no cloud provider, paid service, GeM account, or live portal action. Production S3 configuration is an operator action; no cloud resource or credential is created here.
+- Requirement and document mapping is evidence-supported but not a legal review; unsupported claims must be supplied or confirmed by a human.
+- The package builder uses explicitly selected files and configured company-document requirements. It cannot independently know every tender-specific mandatory annexure.
+- The agent cannot populate forms, upload or verify files, recover a multi-step portal workflow, or interact with portal security controls. Human GeM preparation and submission remain required.

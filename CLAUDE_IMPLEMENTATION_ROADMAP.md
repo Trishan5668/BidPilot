@@ -1,31 +1,30 @@
-# BidPilot implementation roadmap
+# BidPilot implementation status and roadmap
 
-Updated: 2026-12-16
+Updated: 2026-12-16. Status distinguishes implementation from verification; the roadmap does not imply live portal capability.
 
-This roadmap reflects the current checkout and the available reference files. Status means code-level evidence only unless a verification result is listed.
-
-| Capability | Status | Evidence and remaining work |
+| Capability | Current status | Evidence and remaining boundary |
 |---|---|---|
-| Auth, company tenancy, vault, products, eligibility, approvals, participation | PARTIALLY IMPLEMENTED | Backend routes, models, migrations and focused tests exist; current full test run has two failures in tender AI integration. |
-| Tender intake and deterministic requirement candidates | PARTIALLY IMPLEMENTED | `backend/app/api/routes/tenders.py`, `backend/app/services/tender_ai_analysis.py`; manual registration and keyword candidates exist. Live GeM import and complete cross-document conflict analysis are absent. |
-| Gemini tender analysis | IMPLEMENTED — REAL SMOKE VERIFIED | `backend/app/services/tender_ai_analysis.py` performs a server-side Gemini request with schema validation, bounded retries and evidence quote checks. Live smoke test returned 100 input/224 output tokens and 4 candidates. |
-| OCR and page extraction | IMPLEMENTED — REAL INTEGRATION VERIFIED | Tesseract 5.4 extracted 21,751 characters and page confidence metadata from all 18 pages of `T2_0001_merged (1).pdf`. Hindi data, visual page review and full segmentation remain follow-up items. |
-| Annexure template extraction and population | IMPLEMENTED — MOCK-VERIFIED | `backend/app/services/document_automation.py` parses DOCX fields/placeholders, reports missing fields and fills DOCX templates while preserving structure. Supplied Annexure fixture tests pass. |
-| PDF editing and authorized signature placement | IMPLEMENTED — MOCK-VERIFIED | `backend/app/services/document_automation.py` fills PDF form fields and adds an explicitly approved PNG signature overlay with page/rectangle validation. Automated output rendering passes. |
-| Document package generation | PARTIALLY IMPLEMENTED | `backend/app/services/document_generation.py` generates evidence-grounded DOCX drafts with approval/versioning; multi-format bid packages and validation are absent. |
-| Local GeM browser automation | PARTIALLY IMPLEMENTED | `backend/app/local_agent.py` and agent routes support a user-confirmed official URL open only. Playwright, page inspection, form filling and verified uploads are absent. |
-| Bid readiness and end-to-end workflow | PARTIALLY IMPLEMENTED | Eligibility and guided participation exist, but annexure generation, complete package validation and browser workflow are missing. |
-| Frontend workflow integration | PARTIALLY IMPLEMENTED | Existing workspaces are present; annexure editor, PDF/signature workflow and real automation controls are absent. |
-| Reference fixture classification | PARTIALLY IMPLEMENTED | Added parseability and scanned-page characterization tests in `backend/tests/test_reference_fixtures.py`. Root contains scanned/merged PDFs, DOCX and XLSX fixtures. Primary file is named `T2_0001_merged (1).pdf`; the exact `T2_0001_merged.pdf` name is absent. Annexure DOCX: 298 paragraphs, 7 tables, 58 rows. Annexure PDF: 16 pages. GATC DOCX: 1,037 paragraphs, 14 tables, 158 rows. `FILES.xlsx`: one sheet, 37 rows, 15 columns with item, quantity, UOM and price columns. These are structural observations only; Haldia tender identity and complete field mapping are not established. |
+| Company Vault and tenant isolation | IMPLEMENTED | Company-scoped APIs, versioned private storage, current verified facts, role checks, and integration tests. Production S3 configuration remains operator-managed. |
+| Tender extraction and analysis | IMPLEMENTED WITH HUMAN REVIEW | Manual tender intake, local PDF/DOCX/XLSX extraction and source maps, deterministic candidates, and optional Gemini-only analysis. Gemini is operator-disabled by default and user consent is required per external analysis request. |
+| OCR and upload scanning | CONFIGURATION-GATED | Local Tesseract and ClamAV integrations exist; neither is provisioned. Production configuration requires both. Scanned material remains explicitly flagged when OCR is off or partial. |
+| Eligibility and products | IMPLEMENTED WITH HUMAN REVIEW | Deterministic rules use current verified evidence; product data needs human review. Reports are not legal determinations. |
+| DOCX annexure analysis/population | IMPLEMENTED — FIXTURE/MOCK VERIFIED | Parses tables, paragraphs, split runs, headers/footers, placeholders, and ordinary labeled blanks; exposes semantic keys and requirement types; blocks unconfirmed declarations and unresolved sample fields; preserves document structure/formatting. Human field mapping and visual review remain necessary. |
+| PDF fill, placement, preview | IMPLEMENTED — MOCK VERIFIED | Supports AcroForm values and coordinate overlays, page preview/positioning, explicit authorized PNG placement, and rendered output validation. PNG placement is not a digital signature. |
+| Bid readiness and ZIP | IMPLEMENTED — OFFLINE INTEGRATION VERIFIED | Aggregates source traceability, extraction state, configured current company evidence, fresh deterministic eligibility outcomes, and approved documents. Exact selected ZIP contents are validated and isolated by company. Tender-specific mandatory annexures must still be identified by a person. |
+| Local browser agent | PAGE OPEN/READ ONLY | Typed allowlist, persistent local browser profile, visible text/form metadata, screenshot hash/challenge status, user confirmation. Form filling, uploads, verification, CAPTCHA/OTP/MFA bypass, declarations, digital signing, and submission are absent. |
+| Guided participation | IMPLEMENTED | Human checklist, independent reviewer, audit history, and manual submission attestation. The API does not submit bids. |
 
-## Verification in this work unit
+## Verification record
 
-- `python -m pytest -q` from `backend/`: 45 passed. Two Starlette deprecation warnings remain.
-- `python -m pytest tests/test_reference_fixtures.py -q`: 2 passed. Tests confirm fixture formats/structures and that the 18-page scanned merged PDF is correctly marked `OCR_REQUIRED` with page references when OCR is disabled.
-- Real Gemini smoke test passed with the configured key.
-- Real Tesseract OCR passed on the 18-page merged fixture.
-- No live GeM portal session or human visual comparison of generated documents has been performed.
+- Backend automated suite: 57 passed.
+- `compileall`, targeted Ruff checks, fresh SQLite migration upgrade, and `alembic check`: passed.
+- Frontend typecheck and static production build: passed.
+- Mocked offline integration used `GeM-Bidding-10187380.pdf`, `ANNEXTURE 1 TO 12.docx`, clearly labeled mock company evidence, and exact ZIP member checks. It did not call an AI provider or GeM.
+- Historical real integration checks: Gemini schema-valid smoke test (100 input/224 output tokens, 4 candidates); Tesseract 5.4 on the 18-page scanned fixture (21,751 characters and page confidence metadata). These were not rerun in this work unit.
+- DOCX visual verification is structural, not pixel rendering; no renderer was available. No live GeM workflow, portal upload, final submission, or legally valid signature was verified.
 
-## Next implementation task
+## Remaining implementation boundary
 
-Install/configure Tesseract and add page-level OCR confidence; then build reusable annexure field extraction and a human-review preview based on the supplied templates. Preserve the sample seller data as test-only content and never use it as a source for another company.
+1. If desired, add portal form mapping/filling and upload verification only through a user-visible, allowlisted workflow that pauses at every security control and legal/final action. Never bypass CAPTCHA, OTP, MFA, or portal safeguards.
+2. Keep human ownership of tender-specific annexure selection, company claims, declarations, signature authorization, final document review, and final submission.
+3. Keep Gemini/OCR/ClamAV/storage/SMTP under operator control; no paid infrastructure or provider should be enabled automatically.

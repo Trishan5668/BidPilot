@@ -25,6 +25,45 @@ export type Company = {
 
 export type CompanyRole = "owner" | "admin" | "editor" | "viewer";
 
+export type DocumentTemplateField = {
+  key: string;
+  label: string;
+  locator: string;
+  required: boolean;
+  field_type: "mandatory" | "conditional" | "optional" | "declaration";
+  semantic_key: string | null;
+  prepopulated: boolean;
+  requires_human_confirmation: boolean;
+  review_excerpt: string | null;
+};
+
+export type DocumentTemplateAnalysis = {
+  filename: string;
+  format: string;
+  table_count: number;
+  paragraph_count: number;
+  fields: DocumentTemplateField[];
+  missing_fields: string[];
+  prepopulated_fields: string[];
+  declarations_requiring_confirmation: string[];
+};
+
+export type BidReadiness = {
+  readiness: "READY_FOR_HUMAN_REVIEW" | "REVIEW_REQUIRED";
+  blocking_gaps: string[];
+  missing_document_categories: string[];
+  required_company_document_categories: string[];
+  requirements: {
+    id: string;
+    kind: string;
+    description: string;
+    mandatory: boolean;
+    source_traceable: boolean;
+    source: Record<string, unknown>;
+  }[];
+  workflow: Record<string, string>;
+};
+
 export type CompanyMember = {
   id: string;
   user_id: string;
@@ -534,6 +573,27 @@ export async function apiDownload(path: string): Promise<Blob> {
   return response.blob();
 }
 
+export async function apiDownloadRequest(
+  path: string,
+  init: RequestInit,
+): Promise<Blob> {
+  const headers = new Headers(init.headers);
+  if (init.body && !headers.has("Content-Type")) {
+    headers.set("Content-Type", "application/json");
+  }
+  if (accessToken) headers.set("Authorization", `Bearer ${accessToken}`);
+  const response = await fetch(`${API_BASE}${path}`, {
+    ...init,
+    headers,
+    credentials: "include",
+  });
+  if (!response.ok) {
+    const body = (await response.json().catch(() => ({}))) as ApiError;
+    throw new Error(body.error?.message ?? `Request failed (${response.status})`);
+  }
+  return response.blob();
+}
+
 export async function apiUploadDownload(
   path: string,
   form: FormData,
@@ -551,6 +611,25 @@ export async function apiUploadDownload(
     throw new Error(body.error?.message ?? `Request failed (${response.status})`);
   }
   return response.blob();
+}
+
+export async function apiUploadWithHeaders(
+  path: string,
+  form: FormData,
+): Promise<{ blob: Blob; headers: Headers }> {
+  const headers = new Headers();
+  if (accessToken) headers.set("Authorization", `Bearer ${accessToken}`);
+  const response = await fetch(`${API_BASE}${path}`, {
+    method: "POST",
+    headers,
+    body: form,
+    credentials: "include",
+  });
+  if (!response.ok) {
+    const body = (await response.json().catch(() => ({}))) as ApiError;
+    throw new Error(body.error?.message ?? `Request failed (${response.status})`);
+  }
+  return { blob: await response.blob(), headers: response.headers };
 }
 
 export async function refreshAccessToken(): Promise<boolean> {

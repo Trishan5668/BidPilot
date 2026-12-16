@@ -1,5 +1,5 @@
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -43,7 +43,9 @@ class GeneratedDocumentCreate(BaseModel):
 
     @model_validator(mode="after")
     def bound_document_size(self) -> "GeneratedDocumentCreate":
-        total_characters = sum(len(section.heading) + len(section.body) for section in self.sections)
+        total_characters = sum(
+            len(section.heading) + len(section.body) for section in self.sections
+        )
         if total_characters > 100_000:
             raise ValueError("Generated document content must not exceed 100 KB")
         return self
@@ -81,6 +83,44 @@ class GeneratedDocumentVersionRead(BaseModel):
     created_at: datetime
 
     model_config = ConfigDict(from_attributes=True)
+
+
+class BidPackageItem(BaseModel):
+    key: str = Field(min_length=1, max_length=160)
+    source_type: Literal["company_document", "generated_document"]
+    source_id: str = Field(min_length=1, max_length=36)
+
+    @field_validator("key")
+    @classmethod
+    def normalize_key(cls, value: str) -> str:
+        normalized = value.strip()
+        if not normalized:
+            raise ValueError("Package item keys cannot be blank")
+        return normalized
+
+
+class BidPackageCreate(BaseModel):
+    items: list[BidPackageItem] = Field(min_length=1, max_length=50)
+    required_item_keys: list[str] = Field(min_length=1, max_length=50)
+
+    @model_validator(mode="after")
+    def validate_package_selection(self) -> "BidPackageCreate":
+        item_keys = [item.key for item in self.items]
+        if len(set(item_keys)) != len(item_keys):
+            raise ValueError("Package item keys must be unique")
+        if len(set(self.required_item_keys)) != len(self.required_item_keys):
+            raise ValueError("Required package item keys must be unique")
+        if set(self.required_item_keys) != set(item_keys):
+            raise ValueError("The package must contain exactly its declared required documents")
+        return self
+
+    @field_validator("required_item_keys")
+    @classmethod
+    def normalize_required_keys(cls, values: list[str]) -> list[str]:
+        normalized = [value.strip() for value in values]
+        if any(not value for value in normalized):
+            raise ValueError("Required package item keys cannot be blank")
+        return normalized
 
 
 class ApprovalDecision(BaseModel):

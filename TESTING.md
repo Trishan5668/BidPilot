@@ -5,8 +5,9 @@
 Run backend checks from `backend/`:
 
 ```powershell
-pip install -r requirements.txt
-pytest
+python -m pytest -q
+python -m compileall -q app migrations tests
+python -m ruff check app/services/bid_orchestrator.py app/services/document_automation.py app/local_agent.py tests/test_bid_orchestrator.py tests/test_document_automation.py tests/test_local_agent.py
 alembic upgrade head
 alembic check
 ```
@@ -14,7 +15,6 @@ alembic check
 Run frontend checks from `frontend/`:
 
 ```powershell
-npm install
 npm run typecheck
 npm run build
 ```
@@ -27,23 +27,28 @@ npm run tauri:build
 
 ## Coverage
 
-Backend tests cover registration/login, password policy, authenticated access, company CRUD/member roles, tenant isolation, dashboard counts, refresh-token rotation, logout revocation, and structured validation errors. Vault tests cover upload validation and size limits, PDF/DOCX/XLSX extraction and source maps, OCR-required signaling, duplicate detection, document version/download behavior, fact evidence and human review revisions, expiry/completeness, archiving, and cross-company access control. Tender tests cover company-scoped tender references, tenant isolation, secure document uploads and extraction, deterministic analysis evidence, explicit requirement recording, duplicate files/corrigenda, and revised closing dates. Eligibility/product tests cover comparison and rule validation, product source and review prerequisites, tenant isolation, review invalidation, verified-fact evaluation, product comparisons, and saved report history. Document generation tests cover verified-source constraints, immutable file/version metadata, tenant isolation, and independent approval. Local-agent tests cover the GeM URL allowlist, device credentials/revocation, job lifecycle, and interrupted connection recovery. Guided participation tests cover evidence association, incomplete checklist rejection, independent review, human-only submission recording, activity history, dashboard metrics, and tenant isolation.
+Backend tests cover authentication, company access control, tenant isolation, Vault upload/version/fact review, local extraction/OCR-required behavior, tender source documents and requirements, deterministic eligibility, product evidence, approvals, participation, and local-agent job/device lifecycle.
 
-The UI currently has no separate component-test runner. Its production build and TypeScript check validate compilation and static export; API behavior is exercised with FastAPI's in-process test client and an isolated SQLite database.
+Document automation tests cover the supplied Annexure 1–12 DOCX, split-run replacement, tables, headers/footers, pre-populated seller-data removal, explicit declaration confirmation, PDF form fields, coordinate placement, signature authorization, page rendering, and preview metadata exposure through CORS.
 
-## Actual results
+The offline bid-workflow integration test uses the supplied searchable GeM tender PDF and Annexure 1–12 DOCX with explicitly labeled mock company evidence. It checks exact source-quote/page traceability, current eligibility evidence, declaration review, sample seller identity removal, output opening, exact ZIP members, and cross-company rejection. It does not call Gemini, OCR, or GeM.
 
-- Full backend test suite: `python -m pytest -q`: **27 passed**.
-- `python -m compileall -q app migrations tests`: passed.
-- Alembic full revision chain upgraded against temporary SQLite, downgraded to the prior head, re-upgraded, and `alembic check` reported no schema drift.
-- `npm run typecheck`: passed.
-- `npm run build`: passed; Next.js generated a static production export with the document, agent, team, and guided participation workspaces.
-- `npm audit`: **0 vulnerabilities**.
-- `npx tauri info`: Tauri configuration and platform tooling detected.
-- `npm run tauri:build -- --no-bundle`: blocked at native linking because the Windows SDK is absent (`kernel32.lib` not found). This environment has MSVC but no Windows SDK libraries.
+Local-agent tests cover page-content status, visible form-metadata filtering, security challenge detection, typed action allowlisting, GeM URL validation, device credentials/revocation, job lifecycle, and interrupted-task recovery.
 
-## Known limitations
+There is no standalone frontend component-test runner. TypeScript validation and the production Next.js static build are run; API workflows are tested with FastAPI's in-process client and isolated SQLite database.
 
-- No integration test runs against hosted PostgreSQL or a remote API.
-- OCR, malware scanning, AI analysis, and live GeM import do not exist to test. The local agent is limited to opening a user-confirmed official URL and does not automate procurement actions.
-- Tauri packaging depends on Windows prerequisites not verified by the web production build.
+## Verification recorded for this change
+
+- Backend: `python -m pytest -q` — **57 passed**.
+- Python: `python -m compileall -q app migrations tests` — passed.
+- Targeted Ruff checks on all changed backend modules and tests — passed.
+- Database: full Alembic upgrade and `alembic check` on a fresh temporary SQLite database — passed with no schema drift. The temporary database was removed.
+- Frontend: `npm run typecheck` — passed; `npm run build` — passed and produced the static export.
+- DOCX tests assert structural and formatting invariants, not rendered pixel comparison. LibreOffice was not available for automated DOCX rendering in this environment; human visual inspection remains required.
+
+## Verification boundaries
+
+- The integration test is offline and uses mock company facts. It is not a real tender submission or hosted-system test.
+- Gemini and Tesseract have historical real-integration smoke-test results documented in [IMPLEMENTATION_STATUS.md](./IMPLEMENTATION_STATUS.md); they were not called during this test run.
+- No GeM login/session, live browser upload, CAPTCHA/OTP/MFA interaction, legal declaration execution, final submission, or legally valid signature was tested or automated.
+- Tauri native packaging and hosted PostgreSQL were not verified in this run.
