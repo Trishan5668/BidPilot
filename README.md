@@ -9,6 +9,7 @@ BidPilot is a company-isolated bid-preparation workspace that connects tender in
 - Optional Gemini tender analysis with schema validation, evidence-quote checking, token accounting, a per-company monthly token budget, and per-request user consent for external processing. **Gemini is the only AI provider; AI is off by default.**
 - DOCX field/template analysis across paragraphs, split runs, tables, headers, and footers; semantic mapping, explicit field evidence, declaration confirmation, safe removal of sample values, and formatting-preserving replacements.
 - PDF interactive field filling and coordinate-based text placement, rendered page preview and position selection, output validation, and explicitly authorized PNG signature overlays. A PNG is a visual overlay, not a cryptographic or legally valid digital signature.
+- A standalone, company-authorized PDF merger with per-file page counts, page previews, drag-and-drop ordering, page ranges, page rotation, output preview/download, duplicate detection, and merge auditing. Source files are not retained; the shared merge service is available to backend workflows, but Gemini orchestration does not invoke it yet.
 - Bid readiness checks aggregate source-traceable mandatory requirements, extraction state, configured current company evidence, saved eligibility, and independently approved bid documents. ZIP creation verifies selected company evidence and approved documents and contains exactly the declared file selection.
 - The local agent can inspect a confirmed GeM page, fill explicitly mapped fields from current human-verified Vault facts, and select an independently approved DOCX for an exact upload field. Actions stop on conflicts, unsupported fields, or security challenges; upload results distinguish file selection from a portal-visible success notice.
 
@@ -18,6 +19,7 @@ BidPilot is a company-isolated bid-preparation workspace that connects tender in
 - AI is not enabled automatically. Operators must explicitly configure and approve Gemini use; each request also needs user consent. Read [COST_CONTROL.md](./COST_CONTROL.md) and [ENVIRONMENT_SETUP.md](./ENVIRONMENT_SETUP.md).
 - Readiness is decision support. Requirement source matching is evidence traceability, not legal interpretation or a determination of eligibility.
 - DOCX/PDF output and ZIP packages still require human visual review. Mandatory annexures must be identified and selected by a user; the application does not infer a complete legal submission list from the portal.
+- PDF merging requires a human to confirm the selected files belong in one package. The merger does not determine document relationships; source signatures do not validate the new file, and interactive form fields may no longer be editable.
 - CAPTCHA, OTP, MFA, digital-signature steps, legal declarations, and final bid submission remain human-controlled. Never treat a visual signature image as a valid digital signature.
 - Development defaults do not provision paid services or cloud infrastructure. Production requires operator-managed private S3-compatible storage, PostgreSQL, HTTPS, SMTP, ClamAV, and OCR.
 
@@ -73,7 +75,7 @@ Start the UI from `frontend/`:
 npm run dev
 ```
 
-Open `http://localhost:3000`; the API listens at `http://localhost:8000` and OpenAPI docs are at `/docs`. Create an account and company, then use Company Vault, Tender Intelligence, Product Catalogue, Eligibility Reports, Documents & Approvals, Local Agent, and Guided Participation.
+Open `http://localhost:3000`; the API listens at `http://localhost:8000` and OpenAPI docs are at `/docs`. Create an account and company, then use Company Vault, Tender Intelligence, Product Catalogue, Eligibility Reports, Documents & Approvals, PDF Tools → Merge PDFs, Local Agent, and Guided Participation.
 
 ## Optional Gemini analysis
 

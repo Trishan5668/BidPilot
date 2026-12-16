@@ -17,6 +17,7 @@ from app.api.routes import (
     eligibility,
     invitations,
     participation,
+    pdf_tools,
     products,
     tenders,
     vault,
@@ -43,7 +44,13 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["Authorization", "Content-Type", "X-Requested-With"],
-    expose_headers=["X-PDF-Page-Count", "X-PDF-Page-Size", "X-PDF-Widgets"],
+    expose_headers=[
+        "X-PDF-Page-Count",
+        "X-PDF-Page-Size",
+        "X-PDF-Widgets",
+        "X-PDF-Source-Count",
+        "X-PDF-Warnings",
+    ],
 )
 app.state.limiter = auth.limiter
 
@@ -157,5 +164,6 @@ app.include_router(tenders.router, prefix="/api/v1")
 app.include_router(products.router, prefix="/api/v1")
 app.include_router(eligibility.router, prefix="/api/v1")
 app.include_router(documents.router, prefix="/api/v1")
+app.include_router(pdf_tools.router, prefix="/api/v1")
 app.include_router(agent.router, prefix="/api/v1")
 app.include_router(participation.router, prefix="/api/v1")

@@ -57,7 +57,7 @@ router = APIRouter(tags=["local agent"])
 logger = logging.getLogger(__name__)
 READ_ROLES = {CompanyRole.owner, CompanyRole.admin, CompanyRole.editor, CompanyRole.viewer}
 WRITE_ROLES = {CompanyRole.owner, CompanyRole.admin, CompanyRole.editor}
-MAX_AGENT_MESSAGE_BYTES = 32_000
+MAX_AGENT_MESSAGE_BYTES = 25_000
 
 
 def _credential_hash(token: str) -> str:
@@ -223,9 +223,7 @@ def _assigned_transfer_job(
         .one_or_none()
     )
     if job is None or job.device_id is None or not isinstance(job.checkpoint, dict):
-        raise HTTPException(
-            status.HTTP_401_UNAUTHORIZED, "The transfer token is invalid or expired"
-        )
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "The transfer token is invalid or expired")
     checkpoint = job.checkpoint
     expected_hash = checkpoint.get("transfer_token_hash")
     expires_at = checkpoint.get("transfer_token_expires_at")
@@ -242,14 +240,10 @@ def _assigned_transfer_job(
         or checkpoint.get("transfer_token_used") is True
         or expires <= datetime.now(UTC)
     ):
-        raise HTTPException(
-            status.HTTP_401_UNAUTHORIZED, "The transfer token is invalid or expired"
-        )
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "The transfer token is invalid or expired")
     device = db.get(AgentDevice, job.device_id)
     if device is None or device.revoked_at is not None:
-        raise HTTPException(
-            status.HTTP_401_UNAUTHORIZED, "The transfer token is invalid or expired"
-        )
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "The transfer token is invalid or expired")
     job = _assigned_agent_job(
         db,
         device=device,

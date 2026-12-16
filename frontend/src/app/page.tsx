@@ -31,6 +31,7 @@ import DocumentsWorkspace from "@/components/DocumentsWorkspace";
 import AgentWorkspace from "@/components/AgentWorkspace";
 import TeamWorkspace from "@/components/TeamWorkspace";
 import ParticipationWorkspace from "@/components/ParticipationWorkspace";
+import PDFMergerWorkspace from "@/components/PDFMergerWorkspace";
 
 type View =
   | "dashboard"
@@ -43,6 +44,7 @@ type View =
   | "agent"
   | "team"
   | "participation"
+  | "pdf_merger"
   | "planned";
 
 const navigation: { label: string; view: View; icon: string }[] = [
@@ -54,6 +56,7 @@ const navigation: { label: string; view: View; icon: string }[] = [
   { label: "Eligibility Reports", view: "eligibility", icon: "✓" },
   { label: "Product Catalogue", view: "products", icon: "◇" },
   { label: "Documents & Approvals", view: "documents", icon: "▧" },
+  { label: "Merge PDFs", view: "pdf_merger", icon: "▣" },
   { label: "Local Agent", view: "agent", icon: "⟳" },
   { label: "Approval Centre", view: "planned", icon: "◎" },
   { label: "Guided Participation", view: "participation", icon: "≡" },
@@ -280,6 +283,7 @@ export default function Home() {
           {view === "agent" && <AgentWorkspace companies={companies} />}
           {view === "team" && <TeamWorkspace companies={companies} />}
           {view === "participation" && <ParticipationWorkspace companies={companies} />}
+          {view === "pdf_merger" && <PDFMergerWorkspace companies={companies} />}
           {view === "planned" && <PlannedView />}
         </div>
       </section>

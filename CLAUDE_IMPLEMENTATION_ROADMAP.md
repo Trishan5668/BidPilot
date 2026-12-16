@@ -10,13 +10,14 @@ Updated: 2026-12-16. Status distinguishes implementation from verification; the 
 | Eligibility and products | IMPLEMENTED WITH HUMAN REVIEW | Deterministic rules use current verified evidence; product data needs human review. Reports are not legal determinations. |
 | DOCX annexure analysis/population | IMPLEMENTED — FIXTURE/MOCK VERIFIED | Parses tables, paragraphs, split runs, headers/footers, placeholders, and ordinary labeled blanks; exposes semantic keys and requirement types; blocks unconfirmed declarations and unresolved sample fields; preserves document structure/formatting. Human field mapping and visual review remain necessary. |
 | PDF fill, placement, preview | IMPLEMENTED — MOCK VERIFIED | Supports AcroForm values and coordinate overlays, page preview/positioning, explicit authorized PNG placement, and rendered output validation. PNG placement is not a digital signature. |
+| Standalone PDF merger | IMPLEMENTED — API/UNIT VERIFIED | Company-authorized inspect/preview/merge API and independent UI; supports ordering, page ranges, rotation, duplicate/input validation, audit, and direct download. Gemini orchestration does not call the service yet. |
 | Bid readiness and ZIP | IMPLEMENTED — OFFLINE INTEGRATION VERIFIED | Aggregates source traceability, extraction state, configured current company evidence, fresh deterministic eligibility outcomes, and approved documents. Exact selected ZIP contents are validated and isolated by company. Tender-specific mandatory annexures must still be identified by a person. |
 | Local browser agent | GUIDED PREPARATION — MOCK VERIFIED | Typed allowlist, persistent local browser profile, visible text/form metadata, screenshot hash/challenge status, exact-label filling from approved current verified facts, and approved tender-scoped DOCX selection with transfer-token and stale-version checks. No CAPTCHA/OTP/MFA interaction, declaration/signing/final submission, portal-specific recovery, or live GeM verification. |
 | Guided participation | IMPLEMENTED | Human checklist, independent reviewer, audit history, and manual submission attestation. The API does not submit bids. |
 
 ## Verification record
 
-- Backend automated suite after browser-automation changes: 60 passed.
+- Backend automated suite after PDF-merger changes: 74 passed.
 - `compileall`, targeted Ruff checks, fresh SQLite migration upgrade, and `alembic check`: passed.
 - Frontend typecheck and static production build: passed.
 - Mocked offline integration used `GeM-Bidding-10187380.pdf`, `ANNEXTURE 1 TO 12.docx`, clearly labeled mock company evidence, and exact ZIP member checks. It did not call an AI provider or GeM.

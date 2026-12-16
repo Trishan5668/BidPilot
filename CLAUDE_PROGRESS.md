@@ -6,6 +6,7 @@ Updated: 2026-12-16
 
 - DOCX analysis/population covers body paragraphs, split runs, tables, headers, footers, placeholders, and ordinary labeled blanks/populated values. Field classes and semantic keys are exposed to the UI; declaration confirmation and sample-value clearing/replacement are explicit. Replacements retain OOXML paragraph/table structure and run formatting.
 - PDF editing supports interactive fields and coordinate text placement. The Document Centre previews pages, displays form metadata, maps clicks to PDF points, shows a placement overlay, requires explicit owner/admin signature-image authorization, and labels PNG signatures as visual overlays.
+- Added a standalone, tenant-authorized PDF merger with drag-reorder, page ranges, per-page rotation and preview, duplicate/encryption/corruption checks, output reopen/page-count validation, explicit same-package and signature/form warnings, direct download, and audit logging. The reusable service is not yet wired to Gemini agent tool calls.
 - Preview page dimensions/widget metadata are exposed to the browser through CORS. Output verification covers PDF integrity, page rendering/count, form values, text placement, and signature image position.
 - Bid readiness now aggregates traceable tender-source quotes, extraction state, configured current company document categories, saved eligibility plus fresh deterministic rule outcomes, generated-document approval, and participation state.
 - ZIP assembly is tenant-scoped and requires a review-ready workflow, current verified company files, approved documents, configured required categories, a declared exact file selection, unique safe filenames, and bounded size. An offline integration test exercises the supplied tender and annexure with explicitly marked mock seller data.
@@ -14,8 +15,8 @@ Updated: 2026-12-16
 
 ## Verification
 
-- Backend: 60 automated tests passed; Python compilation passed.
-- Targeted Ruff checks on all changed backend modules and tests passed.
+- Backend: 74 automated tests passed; Python compilation passed.
+- Targeted PDF-merger Ruff checks passed; repository-wide Ruff currently reports 95 findings, mostly existing line-length and import-style violations outside this slice.
 - Fresh temporary SQLite migration upgrade and `alembic check` passed with no drift in the preceding document-workflow change; the browser-agent slice required no schema change.
 - Frontend typecheck and production static build passed.
 - The offline integration test opens the actual generated DOCX and PDF files and asserts the exact ZIP member list and company boundary.
