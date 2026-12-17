@@ -1,8 +1,10 @@
+import hashlib
 from dataclasses import dataclass
 from typing import Literal
 
 from playwright.async_api import Page
 
+from app.automation.page_inspector import inspect_visible_page
 from app.automation.security_guard import require_safe_page
 
 
@@ -12,6 +14,7 @@ class GemAdapterEvidence:
     section: str
     message: str
     visible_text: str
+    details: dict[str, object] | None = None
 
 
 async def discover_gem_tender(
@@ -22,7 +25,10 @@ async def discover_gem_tender(
 ) -> GemAdapterEvidence:
     await require_safe_page(page, allow_localhost=allow_localhost)
     visible_text = await page.locator("body").inner_text(timeout=5_000)
-    if tender_external_id.strip() and tender_external_id.strip().casefold() in visible_text.casefold():
+    if (
+        tender_external_id.strip()
+        and tender_external_id.strip().casefold() in visible_text.casefold()
+    ):
         return GemAdapterEvidence(
             "VERIFIED",
             "tender_discovery",
@@ -82,19 +88,76 @@ async def save_gem_draft(
             (await page.locator("body").inner_text(timeout=5_000))[:2_500],
         )
     await candidates.click()
-    await page.wait_for_timeout(250)
     visible_text = await page.locator("body").inner_text(timeout=5_000)
-    confirmed = any(
-        marker in visible_text.casefold()
-        for marker in ("draft saved", "saved successfully", "draft saved successfully")
-    )
     return GemAdapterEvidence(
-        "VERIFIED" if confirmed else "UNVERIFIED",
+        "UNVERIFIED",
         "draft_save",
         (
-            "A Save Draft control was clicked and visible confirmation was observed."
-            if confirmed
-            else "Save Draft was clicked but success was not confirmed."
+            "Save Draft was clicked; persistence is not verified until the draft "
+            "is reopened and read back."
         ),
         visible_text[:2_500],
+    )
+
+
+async def verify_gem_draft_readback(
+    page: Page,
+    expected_fields: list[dict[str, str]],
+    *,
+    allow_localhost: bool = False,
+) -> GemAdapterEvidence:
+    await require_safe_page(page, allow_localhost=allow_localhost)
+    if not expected_fields:
+        return GemAdapterEvidence(
+            "UNVERIFIED",
+            "draft_readback",
+            "No approved field manifest was supplied for read-back.",
+            "",
+            {"field_results": [], "blocking_mismatches": 0},
+        )
+    await page.reload(wait_until="domcontentloaded", timeout=30_000)
+    await require_safe_page(page, allow_localhost=allow_localhost)
+    inspection = await inspect_visible_page(page)
+    actual_fields = inspection.get("visible_field_metadata")
+    actual_by_label = {}
+    if isinstance(actual_fields, list):
+        actual_by_label = {
+            field["label"]: field.get("value")
+            for field in actual_fields
+            if isinstance(field, dict) and isinstance(field.get("label"), str)
+        }
+    field_results = []
+    for expected in expected_fields:
+        label = expected.get("label", "")
+        expected_hash = expected.get("value_sha256", "")
+        actual_value = actual_by_label.get(label)
+        actual_hash = (
+            hashlib.sha256(str(actual_value).encode("utf-8")).hexdigest()
+            if isinstance(actual_value, (str, bool, int, float))
+            else ""
+        )
+        field_results.append(
+            {
+                "label": label,
+                "expected_sha256": expected_hash,
+                "actual_sha256": actual_hash,
+                "status": "MATCHED" if actual_hash == expected_hash else "MISMATCH",
+            }
+        )
+    mismatch_count = sum(item["status"] != "MATCHED" for item in field_results)
+    return GemAdapterEvidence(
+        "VERIFIED" if mismatch_count == 0 else "FAILED",
+        "draft_readback",
+        (
+            "All expected field hashes matched after reloading the saved draft."
+            if mismatch_count == 0
+            else "Reopened draft values are missing or differ from the approved field hashes."
+        ),
+        str(inspection.get("visible_text", "")),
+        {
+            "field_results": field_results,
+            "blocking_mismatches": mismatch_count,
+            "review_state_sha256": inspection.get("review_state_sha256"),
+            "visible_field_metadata": actual_fields if isinstance(actual_fields, list) else [],
+        },
     )

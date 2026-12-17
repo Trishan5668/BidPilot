@@ -29,21 +29,42 @@ _PORTAL = """<!doctype html>
   <input id="sme" type="checkbox">
   <label for="secret">Portal password</label>
   <input id="secret" type="password" style="display:none">
-  <label for="annexure">Supporting annexure</label>
-  <input id="annexure" type="file">
+  <fieldset data-attachment-slot="Supporting annexure">
+    <legend>Supporting annexure</legend>
+    <label for="annexure">Supporting annexure</label>
+    <input id="annexure" type="file">
+    <ul id="attachments"></ul>
+  </fieldset>
   <p id="filename"></p>
   <p id="status"></p>
   <label for="declaration">Declaration</label>
   <input id="declaration" type="text" value="MOCK TEST DECLARATION">
+  <button id="save-draft" type="button">Save Draft</button>
   <button id="submit" type="button">Submit Bid</button>
   <script>
     if (!localStorage.getItem("session-marker")) {
       localStorage.setItem("session-marker", "persistent");
     }
+    const savedDraft = JSON.parse(localStorage.getItem("mock-draft") || "{}");
+    if (savedDraft.bidder) document.querySelector("#bidder").value = savedDraft.bidder;
+    if (savedDraft.category) document.querySelector("#category").value = savedDraft.category;
+    if (savedDraft.sme !== undefined) document.querySelector("#sme").checked = savedDraft.sme;
+    document.querySelector("#save-draft").addEventListener("click", () => {
+      localStorage.setItem("mock-draft", JSON.stringify({
+        bidder: document.querySelector("#bidder").value,
+        category: document.querySelector("#category").value,
+        sme: document.querySelector("#sme").checked
+      }));
+      document.querySelector("#status").textContent = "Draft saved";
+    });
     document.querySelector("#annexure").addEventListener("change", event => {
       document.querySelector("#filename").textContent =
         event.target.files[0]?.name || "";
       document.querySelector("#status").textContent = "Upload complete";
+      const entry = document.createElement("li");
+      entry.dataset.attachment = "true";
+      entry.textContent = event.target.files[0]?.name || "";
+      document.querySelector("#attachments").appendChild(entry);
     });
     document.querySelector("#submit").addEventListener("click", () => {
       document.querySelector("#status").textContent =
@@ -201,7 +222,9 @@ def test_persistent_mock_portal_form_fill_upload_and_security(
                 approved_root=approved_root,
                 allow_localhost=True,
             )
-            assert upload["status"] == "PORTAL_UPLOAD_VERIFIED"
+            assert upload["status"] == "PORTAL_SLOT_VERIFIED"
+            assert upload["actual_slot"] == "Supporting annexure"
+            assert upload["portal_attachment_entry_verified"] is True
             duplicate = await upload_approved_file(
                 page,
                 docx_path,
@@ -210,9 +233,85 @@ def test_persistent_mock_portal_form_fill_upload_and_security(
                 approved_root=approved_root,
                 allow_localhost=True,
             )
-            assert duplicate["status"] == "HUMAN_REVIEW_REQUIRED"
+            assert duplicate["status"] == "UPLOAD_ACCEPTED_UNVERIFIED"
 
+            await page.evaluate(
+                """() => {
+                  const fieldset = document.createElement("fieldset");
+                  fieldset.dataset.attachmentSlot = "No record slot";
+                  fieldset.innerHTML =
+                    "<legend>No record slot</legend>" +
+                    "<label for='no-record'>No record slot</label>" +
+                    "<input id='no-record' type='file'>";
+                  document.body.appendChild(fieldset);
+                }"""
+            )
+            uncertain_upload = await upload_approved_file(
+                page,
+                docx_path,
+                target_label="No record slot",
+                expected_sha256=file_hash,
+                approved_root=approved_root,
+                allow_localhost=True,
+            )
+            assert uncertain_upload["status"] == "UPLOAD_ACCEPTED_UNVERIFIED"
+            assert uncertain_upload["portal_attachment_entry_verified"] is False
+
+            expected_draft_fields = [
+                {
+                    "label": "Bidder name",
+                    "value_sha256": hashlib.sha256(b"Verified seller").hexdigest(),
+                },
+                {
+                    "label": "Seller category",
+                    "value_sha256": hashlib.sha256(b"supplier").hexdigest(),
+                },
+                {
+                    "label": "Micro enterprise",
+                    "value_sha256": hashlib.sha256(b"True").hexdigest(),
+                },
+            ]
             from app.local_agent import _execute_job
+
+            draft_job = {
+                "id": "mock-draft-job",
+                "kind": "save_and_verify_draft",
+                "payload": {
+                    "action": "save_and_verify_draft",
+                    "tender_id": "mock-tender-id",
+                    "tender_title": "Mock test tender",
+                    "tender_external_id": "GEM-MOCK-123",
+                    "expected_fields": expected_draft_fields,
+                },
+            }
+            draft_result, _ = await _execute_job(
+                draft_job,
+                manager,
+                "ws://localhost:8000/api/v1/agent/connect",
+                "mock-device-token",
+                {
+                    "id": "mock-tender-id",
+                    "title": "Mock test tender",
+                    "external_id": "GEM-MOCK-123",
+                },
+            )
+            assert draft_result["draft_save_status"] == "UNVERIFIED"
+            assert draft_result["draft_readback"]["status"] == "VERIFIED"
+            assert draft_result["draft_readback"]["blocking_mismatches"] == 0
+            await page.get_by_label("Bidder name", exact=True).fill("Different seller")
+            mismatch_result, _ = await _execute_job(
+                {**draft_job, "id": "mock-draft-mismatch-job"},
+                manager,
+                "ws://localhost:8000/api/v1/agent/connect",
+                "mock-device-token",
+                {
+                    "id": "mock-tender-id",
+                    "title": "Mock test tender",
+                    "external_id": "GEM-MOCK-123",
+                },
+            )
+            assert mismatch_result["draft_readback"]["status"] == "FAILED"
+            assert mismatch_result["draft_readback"]["blocking_mismatches"] == 1
 
             async def mock_preflight(
                 endpoint,

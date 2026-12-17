@@ -4,6 +4,31 @@ from io import BytesIO
 import pymupdf
 from docx import Document as WordDocument
 
+from app.api.routes.agent import _attachment_slot_is_verified
+
+
+def test_attachment_verification_requires_exact_slot_and_readback():
+    payload = {
+        "target_label": "Technical annexure",
+        "filename": "approved.docx",
+        "expected_sha256": "a" * 64,
+    }
+    valid = {
+        "status": "PORTAL_SLOT_VERIFIED",
+        "actual_slot": "Technical annexure",
+        "filename": "approved.docx",
+        "sha256": "a" * 64,
+        "portal_attachment_entry_verified": True,
+    }
+    assert _attachment_slot_is_verified(payload, valid)
+    generic_toast = {
+        **valid,
+        "status": "PORTAL_UPLOAD_VERIFIED",
+        "actual_slot": "Other slot",
+        "portal_attachment_entry_verified": False,
+    }
+    assert not _attachment_slot_is_verified(payload, generic_toast)
+
 
 def _register_and_login(client, email, full_name="Automation User"):
     password = "correct-horse-battery"
@@ -159,6 +184,12 @@ def test_field_fill_jobs_use_current_tenant_facts_and_device_only_transfer(clien
     )
     assert queued.status_code == 201, queued.text
     job = queued.json()
+    inspection = client.post(
+        f"/api/v1/companies/{company_id}/tenders/{tender_id}/agent/inspect-page",
+        headers=headers,
+        json={"tender_id": tender_id},
+    )
+    assert inspection.status_code == 201, inspection.text
     assert "value" not in job["payload"]["fields"][0]
     assert job["payload"]["fields"][0]["source_fact_id"] == fact_id
     token = _register_device(client, headers, "Fill device")["access_token"]
@@ -187,8 +218,106 @@ def test_field_fill_jobs_use_current_tenant_facts_and_device_only_transfer(clien
             headers={"Authorization": f"Bearer {transfer_token}"},
         )
         assert denied.status_code == 401
-        socket.send_json({"type": "complete", "job_id": job["id"], "result": {"field_results": []}})
+        socket.send_json(
+            {
+                "type": "complete",
+                "job_id": job["id"],
+                "result": {
+                    "field_results": [
+                        {"label": "Bidder name", "status": "VERIFIED"}
+                    ]
+                },
+            }
+        )
         assert socket.receive_json()["status"] == "completed"
+        socket.send_json({"type": "poll"})
+        assigned_inspection = socket.receive_json()["job"]
+        assert assigned_inspection["id"] == inspection.json()["id"]
+        socket.send_json(
+            {
+                "type": "complete",
+                "job_id": assigned_inspection["id"],
+                "result": {
+                    "visible_field_metadata": [
+                        {
+                            "label": "Bidder name",
+                            "type": "text",
+                            "value": "Acme Industries",
+                        }
+                    ]
+                },
+            }
+        )
+        assert socket.receive_json()["status"] == "completed"
+        save_draft = client.post(
+            f"/api/v1/companies/{company_id}/tenders/{tender_id}/agent/save-and-verify-draft",
+            headers=headers,
+            json={"tender_id": tender_id},
+        )
+        assert save_draft.status_code == 201, save_draft.text
+        save_job = save_draft.json()
+        assert save_job["payload"]["expected_fields"] == [
+            {
+                "label": "Bidder name",
+                "value_sha256": hashlib.sha256(b"Acme Industries").hexdigest(),
+            }
+        ]
+        assert "Acme Industries" not in str(save_job["payload"])
+        socket.send_json({"type": "poll"})
+        assigned_save = socket.receive_json()["job"]
+        assert assigned_save["id"] == save_job["id"]
+        socket.send_json(
+            {
+                "type": "complete",
+                "job_id": assigned_save["id"],
+                "result": {
+                    "draft_save_status": "UNVERIFIED",
+                    "draft_readback": {
+                        "status": "VERIFIED",
+                        "visible_field_metadata": [
+                            {
+                                "label": "Bidder name",
+                                "type": "text",
+                                "value": "Acme Industries",
+                            }
+                        ],
+                    },
+                },
+            }
+        )
+        assert socket.receive_json()["status"] == "completed"
+        mismatch_inspection = client.post(
+            f"/api/v1/companies/{company_id}/tenders/{tender_id}/agent/inspect-page",
+            headers=headers,
+            json={"tender_id": tender_id},
+        )
+        assert mismatch_inspection.status_code == 201
+        socket.send_json({"type": "poll"})
+        assigned_mismatch = socket.receive_json()["job"]
+        socket.send_json(
+            {
+                "type": "complete",
+                "job_id": assigned_mismatch["id"],
+                "result": {
+                    "visible_field_metadata": [
+                        {
+                            "label": "Bidder name",
+                            "type": "text",
+                            "value": "Different seller",
+                        }
+                    ]
+                },
+            }
+        )
+        assert socket.receive_json()["status"] == "completed"
+    reconciliations = client.get(
+        f"/api/v1/companies/{company_id}/tenders/{tender_id}/portal-reconciliations",
+        headers=headers,
+    )
+    assert reconciliations.status_code == 200
+    statuses = {item["status"]: item for item in reconciliations.json()}
+    assert statuses["VERIFIED"]["blocking_mismatches"] == 0
+    assert statuses["MISMATCH"]["blocking_mismatches"] == 1
 
 
 def test_upload_jobs_stream_only_current_approved_tender_documents(client):
@@ -295,10 +424,33 @@ def test_upload_jobs_stream_only_current_approved_tender_documents(client):
             {
                 "type": "complete",
                 "job_id": job["id"],
-                "result": {"upload": {"status": "PORTAL_UPLOAD_VERIFIED"}},
+                "result": {
+                    "upload": {
+                        "status": "PORTAL_SLOT_VERIFIED",
+                        "actual_slot": "Technical annexure",
+                        "portal_attachment_entry_verified": True,
+                        "portal_readback_result": "exact attachment row read back",
+                        "filename": job["payload"]["filename"],
+                        "sha256": job["payload"]["expected_sha256"],
+                        "mime_type": job["payload"]["content_type"],
+                        "size_bytes": "123",
+                    }
+                },
             }
         )
         assert socket.receive_json()["status"] == "completed"
+        verifications = client.get(
+            f"/api/v1/companies/{company_id}/tenders/{tender_id}/attachment-verifications",
+            headers=owner_headers,
+        )
+        assert verifications.status_code == 200
+        verification = verifications.json()[0]
+        assert verification["document_id"] == document["id"]
+        assert verification["expected_slot"] == "Technical annexure"
+        assert verification["actual_slot"] == "Technical annexure"
+        assert verification["sha256"] == job["payload"]["expected_sha256"]
+        assert verification["status"] == "PORTAL_SLOT_VERIFIED"
+        assert verification["verified_at"] is not None
         changed = client.put(
             f"/api/v1/companies/{company_id}/generated-documents/{document['id']}",
             headers=owner_headers,

@@ -26,13 +26,16 @@ from app.core.config import get_settings
 from app.db.models import (
     AgentDevice,
     AgentSession,
+    AttachmentVerification,
     AuditLog,
     AutomationJob,
+    BidExecution,
     Company,
     CompanyMember,
     CompanyRole,
     GeneratedDocument,
     GeneratedDocumentVersion,
+    PortalReconciliation,
     Tender,
     User,
     VerifiedFact,
@@ -44,12 +47,15 @@ from app.schemas.agent import (
     AgentDeviceCreate,
     AgentDeviceRead,
     AgentDeviceRegistered,
+    AgentDraftSaveRequest,
     AgentFillFieldsRequest,
     AgentInspectPageRequest,
     AgentUploadDocumentRequest,
+    AttachmentVerificationRead,
     AutomationJobRead,
     FinalSubmissionAuthorizationRequest,
     OpenTenderSourceRequest,
+    PortalReconciliationRead,
     SubmissionPreflightRequest,
 )
 from app.services.bid_package import verify_bid_package_snapshot
@@ -65,6 +71,152 @@ MAX_AGENT_MESSAGE_BYTES = 25_000
 
 def _credential_hash(token: str) -> str:
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def _attachment_slot_is_verified(
+    payload: dict[str, object],
+    upload: dict[str, object],
+) -> bool:
+    expected_slot = payload.get("target_label")
+    actual_slot = upload.get("actual_slot")
+    return (
+        isinstance(expected_slot, str)
+        and isinstance(actual_slot, str)
+        and actual_slot.strip().casefold() == expected_slot.strip().casefold()
+        and upload.get("filename") == payload.get("filename")
+        and upload.get("sha256") == payload.get("expected_sha256")
+        and upload.get("portal_attachment_entry_verified") is True
+        and upload.get("status") == "PORTAL_SLOT_VERIFIED"
+    )
+
+
+def _record_portal_readback(
+    db: Session,
+    *,
+    inspection_job: AutomationJob,
+    result: dict[str, object],
+    user_id: str,
+) -> PortalReconciliation | None:
+    tender_id = inspection_job.payload.get("tender_id")
+    if not isinstance(tender_id, str) or not inspection_job.company_id:
+        return None
+    fill_jobs = (
+        db.query(AutomationJob)
+        .filter_by(
+            company_id=inspection_job.company_id,
+            kind="fill_approved_fields",
+            status="completed",
+        )
+        .order_by(AutomationJob.created_at.desc())
+        .limit(50)
+        .all()
+    )
+    expected: dict[str, str] = {}
+    for fill_job in fill_jobs:
+        if fill_job.payload.get("tender_id") != tender_id:
+            continue
+        fields = fill_job.payload.get("fields")
+        if not isinstance(fields, list):
+            continue
+        for field in fields:
+            if not isinstance(field, dict):
+                continue
+            label = field.get("label")
+            value_hash = field.get("value_sha256")
+            if (
+                isinstance(label, str)
+                and isinstance(value_hash, str)
+                and re.fullmatch(r"[a-f0-9]{64}", value_hash)
+            ):
+                expected.setdefault(label, value_hash)
+    if not expected:
+        return None
+
+    actual_fields = result.get("visible_field_metadata")
+    actual_by_label = {
+        field["label"]: field.get("value")
+        for field in actual_fields
+        if isinstance(actual_fields, list)
+        and isinstance(field, dict)
+        and isinstance(field.get("label"), str)
+    } if isinstance(actual_fields, list) else {}
+    comparisons = []
+    for label, expected_hash in sorted(expected.items()):
+        actual_value = actual_by_label.get(label)
+        actual_hash = (
+            hashlib.sha256(str(actual_value).encode("utf-8")).hexdigest()
+            if isinstance(actual_value, (str, bool, int, float))
+            else None
+        )
+        comparisons.append(
+            {
+                "label": label,
+                "expected_sha256": expected_hash,
+                "actual_sha256": actual_hash,
+                "status": (
+                    "MATCHED"
+                    if actual_hash == expected_hash
+                    else "MISSING" if actual_hash is None else "MISMATCH"
+                ),
+            }
+        )
+    failures = sum(item["status"] != "MATCHED" for item in comparisons)
+    intended_hash = hashlib.sha256(
+        json.dumps(expected, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+    actual_hash = hashlib.sha256(
+        json.dumps(
+            {
+                item["label"]: item["actual_sha256"]
+                for item in comparisons
+            },
+            sort_keys=True,
+            separators=(",", ":"),
+        ).encode()
+    ).hexdigest()
+    active_execution = (
+        db.query(BidExecution)
+        .filter_by(company_id=inspection_job.company_id, tender_id=tender_id)
+        .filter(BidExecution.status.in_(("active", "paused")))
+        .order_by(BidExecution.created_at.desc())
+        .first()
+    )
+    record = PortalReconciliation(
+        id=new_id(),
+        company_id=inspection_job.company_id,
+        tender_id=tender_id,
+        execution_id=active_execution.id if active_execution else None,
+        inspection_job_id=inspection_job.id,
+        intended_values_hash=intended_hash,
+        actual_values_hash=actual_hash,
+        results=comparisons,
+        status="VERIFIED" if failures == 0 else "MISMATCH",
+        blocking_mismatches=failures,
+    )
+    db.add(record)
+    result["portal_reconciliation"] = {
+        "id": record.id,
+        "status": record.status,
+        "blocking_mismatches": failures,
+        "field_count": len(comparisons),
+    }
+    db.add(
+        AuditLog(
+            user_id=user_id,
+            company_id=inspection_job.company_id,
+            action="agent.portal_readback_reconciled",
+            resource_type="tender",
+            resource_id=tender_id,
+            details={
+                "reconciliation_id": record.id,
+                "inspection_job_id": inspection_job.id,
+                "status": record.status,
+                "blocking_mismatches": failures,
+                "field_count": len(comparisons),
+            },
+        )
+    )
+    return record
 
 
 def _official_tender_url(value: str | None) -> bool:
@@ -411,6 +563,94 @@ def queue_inspect_page_job(
 
 
 @router.post(
+    "/companies/{company_id}/tenders/{tender_id}/agent/save-and-verify-draft",
+    response_model=AutomationJobRead,
+    status_code=status.HTTP_201_CREATED,
+)
+def queue_save_and_verify_draft_job(
+    company_id: str,
+    tender_id: str,
+    payload: AgentDraftSaveRequest,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> AutomationJob:
+    _require_company(db, company_id, user, WRITE_ROLES)
+    if payload.tender_id != tender_id:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Tender identifier mismatch")
+    tender = _get_company_tender(db, company_id, tender_id)
+    fill_jobs = (
+        db.query(AutomationJob)
+        .filter_by(
+            company_id=company_id,
+            kind="fill_approved_fields",
+            status="completed",
+        )
+        .order_by(AutomationJob.created_at.desc())
+        .limit(100)
+        .all()
+    )
+    expected_by_label: dict[str, dict[str, str]] = {}
+    for fill_job in fill_jobs:
+        if fill_job.payload.get("tender_id") != tender_id:
+            continue
+        fields = fill_job.payload.get("fields")
+        results = (
+            fill_job.result.get("field_results")
+            if isinstance(fill_job.result, dict)
+            else None
+        )
+        if not isinstance(fields, list) or not isinstance(results, list):
+            raise HTTPException(
+                status.HTTP_409_CONFLICT,
+                "A previous field fill has no verifiable result; draft save is blocked.",
+            )
+        result_by_label = {
+            item.get("label"): item
+            for item in results
+            if isinstance(item, dict) and isinstance(item.get("label"), str)
+        }
+        for field in fields:
+            if not isinstance(field, dict):
+                continue
+            label = field.get("label")
+            if not isinstance(label, str) or label in expected_by_label:
+                continue
+            result = result_by_label.get(label)
+            if (
+                not isinstance(result, dict)
+                or result.get("status") != "VERIFIED"
+                or not isinstance(field.get("value_sha256"), str)
+            ):
+                raise HTTPException(
+                    status.HTTP_409_CONFLICT,
+                    f"Field {label!r} was not verified as filled; draft save is blocked.",
+                )
+            expected_by_label[label] = {
+                "label": label,
+                "value_sha256": field["value_sha256"],
+            }
+    if not expected_by_label:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            "No successfully filled approved fields are available for draft read-back.",
+        )
+    return _queue_job(
+        db,
+        company_id=company_id,
+        tender=tender,
+        user=user,
+        kind="save_and_verify_draft",
+        payload={
+            "action": "save_and_verify_draft",
+            "tender_id": tender.id,
+            "tender_title": tender.title,
+            "tender_external_id": tender.external_id,
+            "expected_fields": list(expected_by_label.values()),
+        },
+    )
+
+
+@router.post(
     "/companies/{company_id}/tenders/{tender_id}/agent/fill-fields",
     response_model=AutomationJobRead,
     status_code=status.HTTP_201_CREATED,
@@ -582,9 +822,11 @@ def queue_upload_document_job(
             "tender_title": tender.title,
             "tender_external_id": tender.external_id,
             "document_id": document.id,
+            "document_version_id": version.id,
             "target_label": payload.target_label.strip(),
             "filename": filename,
             "expected_sha256": version.content_hash,
+            "content_type": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
         },
         audit_details={
             "operator_approved": True,
@@ -708,6 +950,7 @@ def authorize_final_submission(
             "open_tender_source",
             "fill_approved_fields",
             "upload_approved_document",
+            "save_and_verify_draft",
         }
         and job.payload.get("tender_id") == tender_id
         and job.created_at > inspection.created_at
@@ -927,6 +1170,36 @@ def verify_submission_preflight(
             status.HTTP_409_CONFLICT,
             "The final authorization's page inspection is no longer available.",
         )
+    prior_fill_jobs = (
+        db.query(AutomationJob)
+        .filter_by(
+            company_id=job.company_id,
+            kind="fill_approved_fields",
+            status="completed",
+        )
+        .order_by(AutomationJob.created_at.desc())
+        .limit(100)
+        .all()
+    )
+    if any(
+        fill_job.payload.get("tender_id") == tender_id
+        and fill_job.created_at <= inspection.created_at
+        for fill_job in prior_fill_jobs
+    ):
+        reconciliation = (
+            db.query(PortalReconciliation)
+            .filter_by(
+                company_id=job.company_id,
+                tender_id=tender_id,
+                inspection_job_id=inspection.id,
+            )
+            .one_or_none()
+        )
+        if reconciliation is None or reconciliation.status != "VERIFIED":
+            raise HTTPException(
+                status.HTTP_409_CONFLICT,
+                "Portal read-back did not verify every previously filled field.",
+            )
     later_mutation = (
         db.query(AutomationJob)
         .filter_by(company_id=job.company_id)
@@ -1130,6 +1403,48 @@ def list_company_jobs(
         .filter_by(company_id=company_id)
         .order_by(AutomationJob.created_at.desc())
         .limit(50)
+        .all()
+    )
+
+
+@router.get(
+    "/companies/{company_id}/tenders/{tender_id}/attachment-verifications",
+    response_model=list[AttachmentVerificationRead],
+)
+def list_attachment_verifications(
+    company_id: str,
+    tender_id: str,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> list[AttachmentVerification]:
+    _require_company(db, company_id, user)
+    _get_company_tender(db, company_id, tender_id)
+    return (
+        db.query(AttachmentVerification)
+        .filter_by(company_id=company_id, tender_id=tender_id)
+        .order_by(AttachmentVerification.created_at.desc())
+        .limit(100)
+        .all()
+    )
+
+
+@router.get(
+    "/companies/{company_id}/tenders/{tender_id}/portal-reconciliations",
+    response_model=list[PortalReconciliationRead],
+)
+def list_portal_reconciliations(
+    company_id: str,
+    tender_id: str,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> list[PortalReconciliation]:
+    _require_company(db, company_id, user)
+    _get_company_tender(db, company_id, tender_id)
+    return (
+        db.query(PortalReconciliation)
+        .filter_by(company_id=company_id, tender_id=tender_id)
+        .order_by(PortalReconciliation.created_at.desc())
+        .limit(100)
         .all()
     )
 
@@ -1374,6 +1689,90 @@ async def connect_local_agent(websocket: WebSocket) -> None:
                     continue
                 job.result = result
                 job.status = "completed"
+                if job.kind in {"inspect_current_page", "save_and_verify_draft"}:
+                    reconciliation_result = result
+                    if job.kind == "save_and_verify_draft":
+                        readback = result.get("draft_readback")
+                        if isinstance(readback, dict):
+                            reconciliation_result = {
+                                **result,
+                                "visible_field_metadata": readback.get(
+                                    "visible_field_metadata", []
+                                ),
+                            }
+                    _record_portal_readback(
+                        db,
+                        inspection_job=job,
+                        result=reconciliation_result,
+                        user_id=agent_user.id,
+                    )
+                if job.kind == "upload_approved_document":
+                    upload = result.get("upload")
+                    if not isinstance(upload, dict):
+                        upload = {}
+                    expected_slot = job.payload.get("target_label")
+                    actual_slot = upload.get("actual_slot")
+                    filename = upload.get("filename")
+                    file_hash = upload.get("sha256")
+                    slot_readback = upload.get("portal_attachment_entry_verified") is True
+                    verified = _attachment_slot_is_verified(job.payload, upload)
+                    reported_size = upload.get("size_bytes")
+                    try:
+                        expected_size = int(reported_size)
+                    except (TypeError, ValueError):
+                        expected_size = 0
+                    if expected_size < 0:
+                        expected_size = 0
+                    verification = AttachmentVerification(
+                        id=new_id(),
+                        company_id=job.company_id,
+                        tender_id=str(job.payload.get("tender_id", "")),
+                        document_id=str(job.payload.get("document_id", "")),
+                        document_version_id=(
+                            str(job.payload["document_version_id"])
+                            if job.payload.get("document_version_id")
+                            else None
+                        ),
+                        automation_job_id=job.id,
+                        expected_slot=(
+                            expected_slot[:160] if isinstance(expected_slot, str) else ""
+                        ),
+                        actual_slot=actual_slot[:160] if isinstance(actual_slot, str) else None,
+                        filename=(
+                            filename[:255] if isinstance(filename, str)
+                            else str(job.payload.get("filename", ""))[:255]
+                        ),
+                        sha256=str(job.payload.get("expected_sha256", ""))[:64],
+                        mime_type=str(upload.get("mime_type", job.payload.get("content_type", "application/octet-stream")))[:120],
+                        size_bytes=expected_size,
+                        upload_result=str(upload.get("status", "UNKNOWN"))[:40],
+                        portal_readback_result={
+                            "result": str(upload.get("portal_readback_result", ""))[:500],
+                            "attachment_entry_verified": slot_readback,
+                            "reported_filename": filename,
+                            "reported_sha256": file_hash,
+                        },
+                        status="PORTAL_SLOT_VERIFIED" if verified else "UPLOAD_ACCEPTED_UNVERIFIED",
+                        verified_at=utc_now() if verified else None,
+                    )
+                    db.add(verification)
+                    db.add(
+                        AuditLog(
+                            user_id=agent_user.id,
+                            company_id=job.company_id,
+                            action="agent_attachment.verification_recorded",
+                            resource_type="tender",
+                            resource_id=job.payload.get("tender_id"),
+                            details={
+                                "verification_id": verification.id,
+                                "document_id": verification.document_id,
+                                "expected_slot": verification.expected_slot,
+                                "actual_slot": verification.actual_slot,
+                                "sha256": verification.sha256,
+                                "status": verification.status,
+                            },
+                        )
+                    )
             else:
                 message_text = message.get("message", "The local agent reported a failure.")
                 if not isinstance(message_text, str):

@@ -1,6 +1,6 @@
 # BidPilot AI
 
-BidPilot is a company-isolated bid-preparation workspace that connects tender intake, source extraction, requirement review, verified Company Vault evidence, deterministic eligibility, document preparation, approvals, and guided participation. It supports human-reviewed DOCX annexure population, PDF form/coordinate editing, tender readiness checks, and exact-selection ZIP packaging. It does not decide legal eligibility or submit bids.
+BidPilot is a company-isolated bid-preparation workspace that connects tender intake, source extraction, requirement review, verified Company Vault evidence, deterministic eligibility, document preparation, approvals, and guided participation. It supports human-reviewed DOCX annexure population, PDF form/coordinate editing, tender readiness checks, exact-selection ZIP packaging, and an explicitly authorized local-agent final submission path. It does not decide legal eligibility, and no live GeM submission compatibility has been verified.
 
 ## What is implemented
 
@@ -79,7 +79,7 @@ Open `http://localhost:3000`; the API listens at `http://localhost:8000` and Ope
 
 ## Optional Gemini analysis
 
-An operator must review provider privacy/retention terms and cost, set a server-side `GEMINI_API_KEY`, set `AI_ENABLED=true`, and configure a positive `AI_MONTHLY_TOKEN_LIMIT`. Users must separately confirm external processing for each tender document they submit for analysis. No key belongs in frontend environment variables. Gemini is the only provider; no Bedrock or automatic fallback is configured.
+An operator must review provider privacy/retention terms and cost, set a server-side `GEMINI_API_KEY`, set `AI_ENABLED=true`, and configure a positive `AI_MONTHLY_TOKEN_LIMIT`. Users must separately confirm external processing for each request. The operator can first use the explicit-consent `gemini-smoke-test` endpoint, which sends a fixed prompt without tools and validates a fixed response. No key belongs in frontend environment variables. Gemini is the only provider; no Bedrock or automatic fallback is configured. The currently checked runtime is disabled with a zero token budget, so no live request was made.
 
 ## Local browser agent
 

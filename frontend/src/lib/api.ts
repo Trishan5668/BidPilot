@@ -427,6 +427,52 @@ export type AgentDeviceRegistered = AgentDevice & {
   access_token: string;
 };
 
+export type TechnicalBid = {
+  id: string;
+  status: string;
+  content_hash: string;
+  readiness: Record<string, unknown>;
+  fields: Record<string, unknown>[];
+};
+
+export type CommercialBid = {
+  id: string;
+  status: string;
+  content_hash: string;
+  currency: string;
+  items: Record<string, unknown>[];
+  totals: Record<string, unknown>;
+  calculation_trace: Record<string, unknown>[];
+  validation_errors: Record<string, unknown>[];
+};
+
+export type AttachmentVerification = {
+  id: string;
+  document_id: string;
+  expected_slot: string;
+  actual_slot: string | null;
+  filename: string;
+  sha256: string;
+  mime_type: string;
+  size_bytes: number;
+  upload_result: string;
+  portal_readback_result: Record<string, unknown>;
+  status: string;
+  verified_at: string | null;
+  created_at: string;
+};
+
+export type PortalReconciliation = {
+  id: string;
+  inspection_job_id: string;
+  intended_values_hash: string;
+  actual_values_hash: string;
+  results: Record<string, unknown>[];
+  status: string;
+  blocking_mismatches: number;
+  created_at: string;
+};
+
 export type BidExecution = {
   id: string;
   company_id: string;

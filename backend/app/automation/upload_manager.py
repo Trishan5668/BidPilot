@@ -47,7 +47,7 @@ def validate_upload_file(
         raise ValueError("The approved upload exceeds the configured file-size limit.")
 
     suffix = resolved_file.suffix.lower().lstrip(".")
-    allowed = accepted_formats or set(SIGNATURE_FORMATS)
+    allowed = set(SIGNATURE_FORMATS) if accepted_formats is None else accepted_formats
     normalized_allowed = {item.lower().lstrip(".") for item in allowed}
     if suffix not in normalized_allowed:
         raise ValueError(f"The upload format '.{suffix}' is not accepted by this attachment slot.")
@@ -55,7 +55,7 @@ def validate_upload_file(
         raise ValueError("The upload format could not be validated.")
 
     content = resolved_file.read_bytes()
-    signature, expected_suffix = SIGNATURE_FORMATS[suffix]
+    signature, _ = SIGNATURE_FORMATS[suffix]
     if not content.startswith(signature):
         raise ValueError("The file signature does not match its declared format.")
     if suffix in {"docx", "xlsx", "zip"}:
@@ -99,7 +99,7 @@ async def upload_approved_file(
     allow_localhost: bool = False,
     accepted_formats: set[str] | None = None,
     max_bytes: int = MAX_APPROVED_UPLOAD_BYTES,
-) -> dict[str, str]:
+) -> dict[str, str | bool]:
     await require_safe_page(page, allow_localhost=allow_localhost)
     resolved_file = file_path.resolve()
     validated = validate_upload_file(
@@ -112,42 +112,169 @@ async def upload_approved_file(
     if not re.fullmatch(r"[a-f0-9]{64}", expected_sha256) or file_hash != expected_sha256:
         raise ValueError("The approved document hash does not match the selected file.")
 
-    page_text = await page.locator("body").inner_text(timeout=3_000)
-    if resolved_file.name.casefold() in page_text.casefold():
-        return {
-            "status": "HUMAN_REVIEW_REQUIRED",
-            "filename": resolved_file.name,
-            "message": (
-                "This filename is already visible on the page; "
-                "no duplicate upload was attempted."
-            ),
-            "sha256": file_hash,
-        }
-
     locator = await _target(page, target_label)
     input_type = await locator.get_attribute("type")
     if input_type != "file":
         raise ValueError("The exact target label is not a file upload input.")
+
+    before = await locator.evaluate(
+        """(input, expectedLabel) => {
+          const normalize = value => (value || "").replace(/\\s+/g, " ").trim();
+          const containers = [
+            "[data-attachment-slot]", "[data-upload-slot]", "fieldset",
+            "tr", "[role=group]", ".attachment-slot", ".upload-slot",
+            ".form-group", ".form-field", "section"
+          ];
+          let container = null;
+          for (const selector of containers) {
+            const candidate = input.closest(selector);
+            if (candidate && normalize(candidate.innerText).includes(expectedLabel)) {
+              container = candidate;
+              break;
+            }
+          }
+          if (!container) return null;
+          const heading = container.querySelector(
+            "legend, h1, h2, h3, h4, [data-slot-name], [aria-label]"
+          );
+          const slot = normalize(
+            container.getAttribute("data-attachment-slot") ||
+            container.getAttribute("data-upload-slot") ||
+            container.getAttribute("data-slot-name") ||
+            (heading && (heading.getAttribute("data-slot-name") ||
+              heading.getAttribute("aria-label") || heading.innerText)) ||
+            container.getAttribute("aria-label")
+          );
+          const entries = Array.from(container.querySelectorAll(
+            "[data-attachment], [data-uploaded-file], [role=row], [role=listitem], " +
+            "table tr, li"
+          )).map(item => normalize(item.innerText)).filter(Boolean);
+          return {
+            slot,
+            entries,
+            inputFiles: Array.from(input.files || []).map(file => file.name)
+          };
+        }""",
+        target_label,
+    )
+    if isinstance(before, dict) and resolved_file.name in before.get("inputFiles", []):
+        return {
+            "status": "UPLOAD_ACCEPTED_UNVERIFIED",
+            "actual_slot": str(before.get("slot") or ""),
+            "portal_attachment_entry_verified": False,
+            "portal_readback_result": "duplicate input selection; no second upload attempted",
+            "filename": resolved_file.name,
+            "message": (
+                "The file input already contains this filename; no duplicate upload was attempted."
+            ),
+            "sha256": file_hash,
+            "mime_type": str(validated["mime_type"]),
+            "size_bytes": str(validated["size_bytes"]),
+        }
+    if not isinstance(before, dict):
+        return {
+            "status": "UPLOAD_ACCEPTED_UNVERIFIED",
+            "actual_slot": "",
+            "portal_attachment_entry_verified": False,
+            "portal_readback_result": "no semantic attachment-slot container found",
+            "filename": resolved_file.name,
+            "message": "No bounded attachment slot could be identified; upload was not attempted.",
+            "sha256": file_hash,
+            "mime_type": str(validated["mime_type"]),
+            "size_bytes": str(validated["size_bytes"]),
+        }
+    if before.get("slot", "").strip().casefold() != target_label.strip().casefold():
+        return {
+            "status": "UPLOAD_ACCEPTED_UNVERIFIED",
+            "actual_slot": str(before.get("slot") or ""),
+            "portal_attachment_entry_verified": False,
+            "portal_readback_result": "expected and actual attachment slots do not match",
+            "filename": resolved_file.name,
+            "message": "The input is not inside the exact expected attachment slot; upload was not attempted.",
+            "sha256": file_hash,
+            "mime_type": str(validated["mime_type"]),
+            "size_bytes": str(validated["size_bytes"]),
+        }
+    before_entries = set(before.get("entries", []))
     await locator.set_input_files(str(resolved_file))
     await require_safe_page(page, allow_localhost=allow_localhost)
-    visible_text = await page.locator("body").inner_text(timeout=5_000)
-    filename_visible = resolved_file.name.casefold() in visible_text.casefold()
-    if not filename_visible:
-        return {
-            "status": "HUMAN_REVIEW_REQUIRED",
-            "filename": resolved_file.name,
-            "message": "The page did not visibly confirm the selected filename.",
-            "sha256": file_hash,
-        }
-    if PORTAL_SUCCESS.search(visible_text):
-        status = "PORTAL_UPLOAD_VERIFIED"
-        message = "The filename and a portal-visible success notice were observed."
-    else:
-        status = "UPLOAD_ACCEPTED_BY_PAGE"
-        message = "The selected filename is visible; portal-side acceptance is not confirmed."
+    after = await locator.evaluate(
+        """(input, expectedLabel) => {
+          const normalize = value => (value || "").replace(/\\s+/g, " ").trim();
+          const selectors = [
+            "[data-attachment-slot]", "[data-upload-slot]", "fieldset",
+            "tr", "[role=group]", ".attachment-slot", ".upload-slot",
+            ".form-group", ".form-field", "section"
+          ];
+          let container = null;
+          for (const selector of selectors) {
+            const candidate = input.closest(selector);
+            if (candidate && normalize(candidate.innerText).includes(expectedLabel)) {
+              container = candidate;
+              break;
+            }
+          }
+          if (!container) return null;
+          const heading = container.querySelector(
+            "legend, h1, h2, h3, h4, [data-slot-name], [aria-label]"
+          );
+          const slot = normalize(
+            container.getAttribute("data-attachment-slot") ||
+            container.getAttribute("data-upload-slot") ||
+            container.getAttribute("data-slot-name") ||
+            (heading && (heading.getAttribute("data-slot-name") ||
+              heading.getAttribute("aria-label") || heading.innerText)) ||
+            container.getAttribute("aria-label")
+          );
+          const entries = Array.from(container.querySelectorAll(
+            "[data-attachment], [data-uploaded-file], [role=row], [role=listitem], " +
+            "table tr, li"
+          )).map(item => normalize(item.innerText)).filter(Boolean);
+          return {slot, entries};
+        }""",
+        target_label,
+    )
+    actual_slot = str(after.get("slot") or "") if isinstance(after, dict) else ""
+    matching_entry = (
+        any(
+            resolved_file.name.casefold() in entry.casefold()
+            for entry in after.get("entries", [])
+        )
+        if isinstance(after, dict)
+        else False
+    )
+    is_new_entry = (
+        any(
+            resolved_file.name.casefold() in entry.casefold()
+            for entry in after.get("entries", [])
+            if entry not in before_entries
+        )
+        if isinstance(after, dict)
+        else False
+    )
+    slot_verified = (
+        actual_slot.casefold() == target_label.strip().casefold()
+        and matching_entry
+        and is_new_entry
+    )
+    status = "PORTAL_SLOT_VERIFIED" if slot_verified else "UPLOAD_ACCEPTED_UNVERIFIED"
+    message = (
+        "A new attachment entry containing the exact filename was read back inside the expected slot."
+        if slot_verified
+        else "File selection occurred, but exact-slot attachment persistence was not confirmed."
+    )
     return {
         "status": status,
+        "actual_slot": actual_slot,
+        "portal_attachment_entry_verified": slot_verified,
+        "portal_readback_result": (
+            "new exact-filename attachment entry observed in expected slot"
+            if slot_verified
+            else "no new exact-filename attachment entry confirmed in expected slot"
+        ),
         "filename": resolved_file.name,
         "message": message,
         "sha256": file_hash,
+        "mime_type": str(validated["mime_type"]),
+        "size_bytes": str(validated["size_bytes"]),
     }

@@ -5,7 +5,11 @@ import {
   AgentDevice,
   AgentDeviceRegistered,
   AgentJob,
+  AttachmentVerification,
   BidExecution,
+  CommercialBid,
+  PortalReconciliation,
+  TechnicalBid,
   apiRequest,
   apiDownloadRequestWithHeaders,
   Company,
@@ -86,6 +90,10 @@ export default function AgentWorkspace({ companies }: { companies: Company[] }) 
   const [devices, setDevices] = useState<AgentDevice[]>([]);
   const [jobs, setJobs] = useState<AgentJob[]>([]);
   const [executions, setExecutions] = useState<BidExecution[]>([]);
+  const [technicalBid, setTechnicalBid] = useState<TechnicalBid | null>(null);
+  const [commercialBid, setCommercialBid] = useState<CommercialBid | null>(null);
+  const [attachmentVerifications, setAttachmentVerifications] = useState<AttachmentVerification[]>([]);
+  const [portalReconciliations, setPortalReconciliations] = useState<PortalReconciliation[]>([]);
   const [facts, setFacts] = useState<VaultFact[]>([]);
   const [companyDocuments, setCompanyDocuments] = useState<CompanyDocument[]>([]);
   const [generatedDocuments, setGeneratedDocuments] = useState<GeneratedDocument[]>([]);
@@ -119,7 +127,7 @@ export default function AgentWorkspace({ companies }: { companies: Company[] }) 
     setLoading(true);
     setError("");
     try {
-      const [nextDevices, nextTenders, nextJobs, nextFacts, nextDocuments, nextCompanyDocuments, nextExecutions] = await Promise.all([
+      const [nextDevices, nextTenders, nextJobs, nextFacts, nextDocuments, nextCompanyDocuments, nextExecutions, nextTechnicalBid, nextCommercialBid, nextAttachmentVerifications, nextPortalReconciliations] = await Promise.all([
         apiRequest<AgentDevice[]>("/agent/devices"),
         companyId
           ? apiRequest<Tender[]>(`/companies/${companyId}/tenders`)
@@ -141,6 +149,26 @@ export default function AgentWorkspace({ companies }: { companies: Company[] }) 
               `/companies/${companyId}/tenders/${selectedTenderId}/executions`,
             )
           : Promise.resolve([]),
+        companyId && selectedTenderId
+          ? apiRequest<TechnicalBid>(
+              `/companies/${companyId}/tenders/${selectedTenderId}/technical-bid`,
+            ).catch(() => null)
+          : Promise.resolve(null),
+        companyId && selectedTenderId
+          ? apiRequest<CommercialBid>(
+              `/companies/${companyId}/tenders/${selectedTenderId}/commercial-bid`,
+            ).catch(() => null)
+          : Promise.resolve(null),
+        companyId && selectedTenderId
+          ? apiRequest<AttachmentVerification[]>(
+              `/companies/${companyId}/tenders/${selectedTenderId}/attachment-verifications`,
+            )
+          : Promise.resolve([]),
+        companyId && selectedTenderId
+          ? apiRequest<PortalReconciliation[]>(
+              `/companies/${companyId}/tenders/${selectedTenderId}/portal-reconciliations`,
+            )
+          : Promise.resolve([]),
       ]);
       setDevices(nextDevices);
       setTenders(nextTenders);
@@ -149,6 +177,10 @@ export default function AgentWorkspace({ companies }: { companies: Company[] }) 
       setGeneratedDocuments(nextDocuments);
       setCompanyDocuments(nextCompanyDocuments);
       setExecutions(nextExecutions);
+      setTechnicalBid(nextTechnicalBid);
+      setCommercialBid(nextCommercialBid);
+      setAttachmentVerifications(nextAttachmentVerifications);
+      setPortalReconciliations(nextPortalReconciliations);
       setSelectedTenderId((current) =>
         nextTenders.some((tender) => tender.id === current)
           ? current
@@ -222,6 +254,28 @@ export default function AgentWorkspace({ companies }: { companies: Company[] }) 
     }
   }
 
+  async function prepareTechnicalBid() {
+    const execution = executions[0];
+    if (!companyId || !selectedTenderId || !execution) return;
+    setBusy(true);
+    setError("");
+    try {
+      await apiRequest(
+        `/companies/${companyId}/tenders/${selectedTenderId}/requirements/reconcile`,
+        { method: "POST" },
+      );
+      await apiRequest(
+        `/companies/${companyId}/tenders/${selectedTenderId}/technical-bid?execution_id=${execution.id}`,
+        { method: "POST" },
+      );
+      await loadWorkspace();
+    } catch (cause) {
+      setError(messageFrom(cause));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function runExecutionAction(
     action: "start" | "pause" | "resume" | "cancel" | "retry",
   ) {
@@ -286,12 +340,27 @@ export default function AgentWorkspace({ companies }: { companies: Company[] }) 
   });
   const laterMutatingJob = jobs.some(
     (job) =>
-      ["open_tender_source", "fill_approved_fields", "upload_approved_document"].includes(job.kind) &&
+      [
+        "open_tender_source",
+        "fill_approved_fields",
+        "upload_approved_document",
+        "save_and_verify_draft",
+      ].includes(job.kind) &&
       job.payload.tender_id === selectedTenderId &&
       latestInspection !== undefined &&
       new Date(job.created_at).getTime() > new Date(latestInspection.created_at).getTime() &&
       job.status !== "cancelled",
   );
+  const hasCompletedFieldFill = jobs.some(
+    (job) =>
+      job.kind === "fill_approved_fields" &&
+      job.payload.tender_id === selectedTenderId &&
+      job.status === "completed",
+  );
+  const portalReadbackVerified =
+    !hasCompletedFieldFill && !portalReconciliations.length
+      ? true
+      : portalReconciliations[0]?.status === "VERIFIED";
   const finalReviewReady = Boolean(
     packageHash &&
       packageCreatedAt &&
@@ -301,6 +370,7 @@ export default function AgentWorkspace({ companies }: { companies: Company[] }) 
       latestInspection.result?.tender_identity_verified === true &&
       visibleFinalActions.includes(submitButtonLabel) &&
       requiredValuesComplete &&
+      portalReadbackVerified &&
       !laterMutatingJob,
   );
   const selectedFact = facts.find((fact) => fact.id === mappingFactId);
@@ -320,6 +390,27 @@ export default function AgentWorkspace({ companies }: { companies: Company[] }) 
     try {
       await apiRequest<AgentJob>(
         `/companies/${companyId}/tenders/${selectedTender.id}/agent/inspect-page`,
+        {
+          method: "POST",
+          body: JSON.stringify({ tender_id: selectedTender.id }),
+        },
+      );
+      await loadWorkspace();
+    } catch (cause) {
+      setError(messageFrom(cause));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function queueSaveAndVerifyDraft() {
+    if (!companyId || !selectedTender) return;
+    setBusy(true);
+    setError("");
+    setFinalReviewConfirmed(false);
+    try {
+      await apiRequest<AgentJob>(
+        `/companies/${companyId}/tenders/${selectedTender.id}/agent/save-and-verify-draft`,
         {
           method: "POST",
           body: JSON.stringify({ tender_id: selectedTender.id }),
@@ -648,6 +739,7 @@ export default function AgentWorkspace({ companies }: { companies: Company[] }) 
           </div>
           <div className="mt-3 flex flex-wrap gap-3">
             <button className="text-[10px] font-semibold text-forest hover:underline" onClick={() => void queueInspectPage()} disabled={busy || !selectedTenderId}>Inspect current page</button>
+            <button className="text-[10px] font-semibold text-forest hover:underline" onClick={() => void queueSaveAndVerifyDraft()} disabled={busy || !selectedTenderId}>Save draft and reopen for read-back</button>
             <button className="text-[10px] font-semibold text-forest hover:underline" onClick={() => void loadWorkspace()} disabled={loading}>Refresh task status</button>
           </div>
           {selectedTenderId && (
@@ -683,6 +775,63 @@ export default function AgentWorkspace({ companies }: { companies: Company[] }) 
                 <p className="mt-2 text-[10px] text-[#9b5a3d]">{executions[0].error_code}: {executions[0].error_message}</p>
               )}
               <p className="mt-2 text-[9px] text-[#87938c]">Retry count: {executions[0]?.retry_count ?? 0}</p>
+            </div>
+          )}
+          {selectedTenderId && (
+            <div className="mt-4 grid gap-3 md:grid-cols-2">
+              <div className="rounded-lg border border-[#edf1ee] p-3">
+                <p className="text-[10px] font-semibold text-ink">Technical bid</p>
+                <p className="mt-1 text-[10px] text-[#87938c]">
+                  {technicalBid
+                    ? `${technicalBid.status} · ${Array.isArray(technicalBid.readiness?.unresolved_requirement_ids) ? technicalBid.readiness.unresolved_requirement_ids.length : 0} unresolved`
+                    : "Not prepared"}
+                </p>
+                {!!technicalBid?.fields?.length && (
+                  <p className="mt-1 text-[9px] text-[#87938c]">{technicalBid.fields.length} compliance fields</p>
+                )}
+                <button
+                  className="mt-2 text-[10px] font-semibold text-forest hover:underline disabled:opacity-50"
+                  onClick={() => void prepareTechnicalBid()}
+                  disabled={busy || !executions[0]}
+                >
+                  Reconcile and prepare
+                </button>
+              </div>
+              <div className="rounded-lg border border-[#edf1ee] p-3">
+                <p className="text-[10px] font-semibold text-ink">Commercial bid</p>
+                <p className="mt-1 text-[10px] text-[#87938c]">
+                  {commercialBid
+                    ? `${commercialBid.status} · ${String(commercialBid.totals?.grand_total ?? "0")} ${commercialBid.currency}`
+                    : "Not prepared"}
+                </p>
+                {!!commercialBid?.validation_errors?.length && (
+                  <p className="mt-1 text-[9px] text-[#9b5a3d]">{commercialBid.validation_errors.length} blocking commercial value(s)</p>
+                )}
+              </div>
+            </div>
+          )}
+          {selectedTenderId && (
+            <div className="mt-3 rounded-lg border border-[#edf1ee] p-3">
+              <p className="text-[10px] font-semibold text-ink">Portal read-back and attachment evidence</p>
+              <p className="mt-1 text-[9px] text-[#87938c]">
+                Latest field reconciliation: {portalReconciliations[0]?.status ?? "Not yet read back"}
+                {portalReconciliations[0]
+                  ? ` · ${portalReconciliations[0].blocking_mismatches} mismatches`
+                  : ""}
+              </p>
+              <div className="mt-2 space-y-1">
+                {attachmentVerifications.slice(0, 4).map((verification) => (
+                  <p key={verification.id} className="text-[9px] text-[#65736a]">
+                    {verification.filename} → {verification.expected_slot}: {verification.status}
+                    {verification.actual_slot && verification.actual_slot !== verification.expected_slot
+                      ? ` (actual: ${verification.actual_slot})`
+                      : ""}
+                  </p>
+                ))}
+                {!attachmentVerifications.length && (
+                  <p className="text-[9px] text-[#87938c]">No attachment verification records.</p>
+                )}
+              </div>
             </div>
           )}
           {!!fillableFields.length && (

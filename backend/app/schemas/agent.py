@@ -38,6 +38,10 @@ class AgentInspectPageRequest(BaseModel):
     tender_id: str
 
 
+class AgentDraftSaveRequest(BaseModel):
+    tender_id: str
+
+
 class AgentFieldMappingRequest(BaseModel):
     label: str = Field(min_length=1, max_length=120)
     field_type: Literal["text", "textarea", "number", "date", "select", "checkbox", "radio"]
@@ -120,6 +124,43 @@ class BidExecutionTransitionRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+class GeminiOrchestrationRequest(BaseModel):
+    execution_id: str = Field(min_length=1, max_length=36)
+    goal: str = Field(min_length=1, max_length=2_000)
+    external_ai_consent: Literal[True]
+    model_config = ConfigDict(extra="forbid")
+
+
+class GeminiSmokeTestRequest(BaseModel):
+    execution_id: str = Field(min_length=1, max_length=36)
+    external_ai_consent: Literal[True]
+
+    model_config = ConfigDict(extra="forbid")
+
+
+class CommercialBidItemRequest(BaseModel):
+    item_id: str | None = Field(default=None, max_length=80)
+    description: str = Field(min_length=1, max_length=500)
+    quantity: str = Field(min_length=1, max_length=40)
+    unit: str = Field(default="", max_length=40)
+    unit_price: str = Field(min_length=1, max_length=40)
+    tax_rate: str = Field(default="0", max_length=20)
+    freight: str = Field(default="0", max_length=40)
+    additional_charges: str = Field(default="0", max_length=40)
+    source: str | None = Field(default=None, max_length=255)
+    approved: Literal[True]
+
+    model_config = ConfigDict(extra="forbid")
+
+
+class CommercialBidBuildRequest(BaseModel):
+    execution_id: str = Field(min_length=1, max_length=36)
+    currency: str = Field(default="INR", min_length=3, max_length=12)
+    items: list[CommercialBidItemRequest] = Field(min_length=1, max_length=10_000)
+
+    model_config = ConfigDict(extra="forbid")
+
+
 class BidExecutionOperationRequest(BaseModel):
     reason: str | None = Field(default=None, max_length=2_000)
     model_config = ConfigDict(extra="forbid")
@@ -149,6 +190,44 @@ class BidExecutionRead(BaseModel):
     completed_at: datetime | None
     created_at: datetime
     updated_at: datetime
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class AttachmentVerificationRead(BaseModel):
+    id: str
+    company_id: str
+    tender_id: str
+    document_id: str
+    document_version_id: str | None
+    automation_job_id: str
+    expected_slot: str
+    actual_slot: str | None
+    filename: str
+    sha256: str
+    mime_type: str
+    size_bytes: int
+    upload_result: str
+    portal_readback_result: dict[str, Any]
+    status: str
+    verified_at: datetime | None
+    created_at: datetime
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class PortalReconciliationRead(BaseModel):
+    id: str
+    company_id: str
+    tender_id: str
+    execution_id: str | None
+    inspection_job_id: str
+    intended_values_hash: str
+    actual_values_hash: str
+    results: list[dict[str, Any]]
+    status: str
+    blocking_mismatches: int
+    created_at: datetime
 
     model_config = ConfigDict(from_attributes=True)
 

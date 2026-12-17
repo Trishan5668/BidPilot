@@ -15,6 +15,7 @@ from websockets.exceptions import ConnectionClosed
 
 from app.automation.browser_manager import BrowserSessionManager, default_profile_directory
 from app.automation.form_filler import fill_approved_fields
+from app.automation.gem_adapters import save_gem_draft, verify_gem_draft_readback
 from app.automation.page_inspector import inspect_visible_page
 from app.automation.security_guard import (
     is_blocked_field_label,
@@ -58,6 +59,31 @@ class InspectCurrentPageJob(BaseModel):
     id: str
     kind: Literal["inspect_current_page"]
     payload: InspectCurrentPagePayload
+
+    model_config = ConfigDict(extra="ignore")
+
+
+class DraftFieldExpectation(BaseModel):
+    label: str = Field(min_length=1, max_length=120)
+    value_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+    model_config = ConfigDict(extra="forbid")
+
+
+class SaveAndVerifyDraftPayload(BaseModel):
+    action: Literal["save_and_verify_draft"]
+    tender_id: str
+    tender_title: str
+    tender_external_id: str
+    expected_fields: list[DraftFieldExpectation] = Field(min_length=1, max_length=20)
+
+    model_config = ConfigDict(extra="forbid")
+
+
+class SaveAndVerifyDraftJob(BaseModel):
+    id: str
+    kind: Literal["save_and_verify_draft"]
+    payload: SaveAndVerifyDraftPayload
 
     model_config = ConfigDict(extra="ignore")
 
@@ -151,6 +177,7 @@ class SubmitAuthorizedBidJob(BaseModel):
 AgentJob = (
     OpenTenderSourceJob
     | InspectCurrentPageJob
+    | SaveAndVerifyDraftJob
     | FillApprovedFieldsJob
     | UploadApprovedDocumentJob
     | SubmitAuthorizedBidJob
@@ -513,6 +540,40 @@ async def _execute_job(
             )
             result = await _capture_result(manager, label=f"inspect-{job.id}")
             result["tender_identity_verified"] = identity_verified
+            return result, active_tender
+        if kind == "save_and_verify_draft":
+            job = SaveAndVerifyDraftJob.model_validate(raw_job)
+            if active_tender is None or active_tender["id"] != job.payload.tender_id:
+                raise ValueError(
+                    "Open the selected tender in this agent session before saving its draft."
+                )
+            page = await manager.active_page()
+            await _verify_current_tender(
+                page,
+                tender_title=job.payload.tender_title,
+                tender_external_id=job.payload.tender_external_id,
+                allow_localhost=manager.allow_localhost,
+            )
+            save_result = await save_gem_draft(
+                page,
+                allow_localhost=manager.allow_localhost,
+            )
+            readback = await verify_gem_draft_readback(
+                page,
+                [field.model_dump() for field in job.payload.expected_fields],
+                allow_localhost=manager.allow_localhost,
+            )
+            result = await _capture_result(
+                manager,
+                label=f"draft-readback-{job.id}",
+                include_page=False,
+            )
+            result["draft_save_status"] = save_result.status
+            result["draft_readback"] = {
+                "status": readback.status,
+                "message": readback.message,
+                **(readback.details or {}),
+            }
             return result, active_tender
         if kind == "fill_approved_fields":
             job = FillApprovedFieldsJob.model_validate(raw_job)

@@ -404,12 +404,22 @@ class Requirement(Base):
     tender_id: Mapped[str] = mapped_column(ForeignKey("tenders.id", ondelete="CASCADE"), index=True)
     kind: Mapped[str] = mapped_column(String(80))
     description: Mapped[str] = mapped_column(Text)
+    category: Mapped[str] = mapped_column(String(80), default="other")
+    title: Mapped[str | None] = mapped_column(String(500))
+    clause_number: Mapped[str | None] = mapped_column(String(120))
+    required_format: Mapped[str | None] = mapped_column(String(160))
+    template_reference: Mapped[str | None] = mapped_column(String(255))
+    required_signatory: Mapped[str | None] = mapped_column(String(255))
+    related_product: Mapped[str | None] = mapped_column(String(255))
     source_document_id: Mapped[str | None] = mapped_column(
         ForeignKey("tender_documents.id", ondelete="SET NULL")
     )
     source_evidence: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    evidence_references: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
     is_mandatory: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     evaluation_rule: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+    completion_status: Mapped[str] = mapped_column(String(40), default="UNRESOLVED")
+    last_analyzed_document_version: Mapped[str | None] = mapped_column(String(64))
 
 
 class EligibilityCheck(Base):
@@ -422,6 +432,117 @@ class EligibilityCheck(Base):
     status: Mapped[str] = mapped_column(String(32))
     results: Mapped[dict[str, Any]] = mapped_column(JSON)
     created_by: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+
+
+class TechnicalBid(Base):
+    __tablename__ = "technical_bids"
+    __table_args__ = (
+        UniqueConstraint("company_id", "tender_id", name="uq_technical_bids_company_tender"),
+        Index("ix_technical_bids_company_tender", "company_id", "tender_id"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    company_id: Mapped[str] = mapped_column(ForeignKey("companies.id", ondelete="CASCADE"))
+    tender_id: Mapped[str] = mapped_column(ForeignKey("tenders.id", ondelete="CASCADE"))
+    execution_id: Mapped[str | None] = mapped_column(
+        ForeignKey("bid_executions.id", ondelete="SET NULL")
+    )
+    fields: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
+    readiness: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    content_hash: Mapped[str] = mapped_column(String(64))
+    status: Mapped[str] = mapped_column(String(40), default="draft")
+    created_by: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"))
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, onupdate=utc_now
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+
+
+class CommercialBid(Base):
+    __tablename__ = "commercial_bids"
+    __table_args__ = (
+        UniqueConstraint("company_id", "tender_id", name="uq_commercial_bids_company_tender"),
+        Index("ix_commercial_bids_company_tender", "company_id", "tender_id"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    company_id: Mapped[str] = mapped_column(ForeignKey("companies.id", ondelete="CASCADE"))
+    tender_id: Mapped[str] = mapped_column(ForeignKey("tenders.id", ondelete="CASCADE"))
+    execution_id: Mapped[str | None] = mapped_column(
+        ForeignKey("bid_executions.id", ondelete="SET NULL")
+    )
+    currency: Mapped[str] = mapped_column(String(12), default="INR")
+    items: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
+    totals: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    calculation_trace: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
+    validation_errors: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
+    content_hash: Mapped[str] = mapped_column(String(64))
+    status: Mapped[str] = mapped_column(String(40), default="draft")
+    created_by: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"))
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, onupdate=utc_now
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+
+
+class AttachmentVerification(Base):
+    __tablename__ = "attachment_verifications"
+    __table_args__ = (
+        Index(
+            "ix_attachment_verifications_company_tender",
+            "company_id",
+            "tender_id",
+        ),
+        Index("ix_attachment_verifications_status", "status"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    company_id: Mapped[str] = mapped_column(ForeignKey("companies.id", ondelete="CASCADE"))
+    tender_id: Mapped[str] = mapped_column(ForeignKey("tenders.id", ondelete="CASCADE"))
+    document_id: Mapped[str] = mapped_column(
+        ForeignKey("generated_documents.id", ondelete="CASCADE")
+    )
+    document_version_id: Mapped[str | None] = mapped_column(
+        ForeignKey("generated_document_versions.id", ondelete="SET NULL")
+    )
+    automation_job_id: Mapped[str] = mapped_column(
+        ForeignKey("automation_jobs.id", ondelete="CASCADE")
+    )
+    expected_slot: Mapped[str] = mapped_column(String(160))
+    actual_slot: Mapped[str | None] = mapped_column(String(160))
+    filename: Mapped[str] = mapped_column(String(255))
+    sha256: Mapped[str] = mapped_column(String(64))
+    mime_type: Mapped[str] = mapped_column(String(120))
+    size_bytes: Mapped[int] = mapped_column(Integer)
+    upload_result: Mapped[str] = mapped_column(String(40))
+    portal_readback_result: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    status: Mapped[str] = mapped_column(String(40), default="UPLOAD_ACCEPTED_UNVERIFIED")
+    verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+
+
+class PortalReconciliation(Base):
+    __tablename__ = "portal_reconciliations"
+    __table_args__ = (
+        Index("ix_portal_reconciliations_company_tender", "company_id", "tender_id"),
+        Index("ix_portal_reconciliations_status", "status"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    company_id: Mapped[str] = mapped_column(ForeignKey("companies.id", ondelete="CASCADE"))
+    tender_id: Mapped[str] = mapped_column(ForeignKey("tenders.id", ondelete="CASCADE"))
+    execution_id: Mapped[str | None] = mapped_column(
+        ForeignKey("bid_executions.id", ondelete="SET NULL")
+    )
+    inspection_job_id: Mapped[str] = mapped_column(
+        ForeignKey("automation_jobs.id", ondelete="CASCADE")
+    )
+    intended_values_hash: Mapped[str] = mapped_column(String(64))
+    actual_values_hash: Mapped[str] = mapped_column(String(64))
+    results: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
+    status: Mapped[str] = mapped_column(String(40))
+    blocking_mismatches: Mapped[int] = mapped_column(Integer, default=0)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
 
 
