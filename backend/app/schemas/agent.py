@@ -246,4 +246,15 @@ class AutomationJobRead(BaseModel):
     updated_at: datetime
     completed_at: datetime | None
 
+    @field_validator("checkpoint", mode="before")
+    @classmethod
+    def hide_private_browser_storage_key(cls, value: Any) -> dict[str, Any]:
+        if not isinstance(value, dict):
+            return {}
+        return {
+            key: item
+            for key, item in value.items()
+            if not str(key).startswith("browser_screenshot_")
+        }
+
     model_config = ConfigDict(from_attributes=True)

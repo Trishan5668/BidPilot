@@ -39,7 +39,8 @@ Copy `backend/.env.example` to `backend/.env`, then set:
 | `GEMINI_API_KEY` | When AI is enabled | Server-side Gemini API key. Gemini is the only AI provider; never put the key in frontend configuration. |
 | `GEMINI_BASE_URL` / `GEMINI_MODEL` | No | Gemini HTTPS endpoint and model; defaults to the Google Generative Language API and `gemini-2.5-flash`. |
 | `AI_MONTHLY_TOKEN_LIMIT` | When AI is enabled | Positive per-company monthly token budget; defaults to zero, which prevents AI use. |
-| `AI_MAX_INPUT_CHARACTERS` / `AI_MAX_OUTPUT_TOKENS` / `AI_TIMEOUT_SECONDS` | No | Request bounds; defaults are 100,000 characters, 4,000 output tokens, and 45 seconds. |
+| `AI_MAX_INPUT_CHARACTERS` / `AI_MAX_OUTPUT_TOKENS` / `AI_TIMEOUT_SECONDS` | No | Per-request bounds; defaults are 100,000 characters, 4,000 output tokens, and 45 seconds per provider call. |
+| `AI_MAX_EXECUTION_SECONDS` | No | Maximum duration for a multi-call chat-agent run; defaults to 90 seconds and is capped at 600 seconds. |
 | `AI_INPUT_PRICE_MICROUSD_PER_MILLION` / `AI_OUTPUT_PRICE_MICROUSD_PER_MILLION` | Optional | Operator-supplied pricing estimates only; no bundled price or automatic paid-service enablement. |
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_FROM_EMAIL` | Production | SMTP is required by production settings for company invitations. Keep credentials in a secret manager. |
 
@@ -77,7 +78,7 @@ PDF, DOCX, and XLSX text extraction runs locally. Scanned pages and images are e
 
 ClamAV scanning is optional in local development. Start a locally approved ClamAV daemon and set `MALWARE_SCAN_ENABLED=true` plus its host/port to scan uploads. Production configuration requires both ClamAV and OCR, but this repository does not install or provision either service.
 
-Gemini analysis is disabled by default. To enable it, an operator must approve external processing and pricing/retention terms, set a server-side Gemini key, set `AI_ENABLED=true`, and configure a positive `AI_MONTHLY_TOKEN_LIMIT`. Each analysis request separately requires the user to confirm external processing. The service records token use and blocks requests over the monthly per-company limit. It does not automatically fall back to another provider.
+Gemini analysis and chat are disabled by default. To enable them, an operator must approve external processing and pricing/retention terms, set a server-side Gemini key, set `AI_ENABLED=true`, and configure a positive `AI_MONTHLY_TOKEN_LIMIT`. Each chat request separately asks the user to confirm sending the message, selected files, and conversation context; tender analysis also requires per-request confirmation. Chat uses bounded, read-only tools for saved company Vault and tender records. The service records token use across AI features and blocks requests over the monthly per-company limit. It does not automatically fall back to another provider.
 
 For the first live connectivity check, use a disposable company and test tender, create a bid execution, then call `POST /api/v1/companies/{company_id}/tenders/{tender_id}/gemini-smoke-test` with `{"execution_id":"<execution-id>","external_ai_consent":true}`. This endpoint sends a fixed harmless prompt, exposes no function tools, validates a fixed response marker, and records token use/audit outcome. It requires operator enablement and the user's per-request external-processing consent; it is not called automatically. The `gemini-orchestrate` endpoint can execute registered bid tools and is not the appropriate first connectivity test. In the runtime checked for this release, `AI_ENABLED=false` and `AI_MONTHLY_TOKEN_LIMIT=0`; no live API request was made.
 

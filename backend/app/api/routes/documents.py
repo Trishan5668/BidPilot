@@ -25,6 +25,7 @@ from app.db.models import (
     GeneratedDocument,
     GeneratedDocumentVersion,
     Tender,
+    TenderDocument,
     User,
     VerifiedFact,
     new_id,
@@ -50,12 +51,14 @@ from app.services.document_automation import (
     render_pdf_page,
 )
 from app.services.document_generation import build_draft_docx
+from app.services.document_provenance import validate_source_snapshot
 from app.services.eligibility import is_current_document, is_current_verified_fact
 from app.services.storage import (
     StorageObjectNotFound,
     StorageUnavailable,
     get_storage,
 )
+from app.services.tender_ai_analysis import locate_evidence_quote
 
 router = APIRouter(tags=["document generation"])
 logger = logging.getLogger(__name__)
@@ -100,6 +103,13 @@ def _source_snapshot(
     payload: GeneratedDocumentCreate,
 ) -> tuple[list[dict[str, object]], list[dict[str, object]]]:
     today = datetime.now(UTC).date()
+    tender = (
+        db.query(Tender).filter_by(id=payload.tender_id, company_id=company_id).one_or_none()
+        if payload.tender_id
+        else None
+    )
+    if payload.tender_id and tender is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Tender not found")
     all_sources: dict[tuple[str, str], dict[str, object]] = {}
     sections: list[dict[str, object]] = []
 
@@ -112,7 +122,7 @@ def _source_snapshot(
                 or not is_current_verified_fact(db, fact, company_id, today)
             ):
                 raise HTTPException(
-                    status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    status.HTTP_422_UNPROCESSABLE_CONTENT,
                     "Every fact source must be current and human-verified for this company",
                 )
             source = {
@@ -137,7 +147,7 @@ def _source_snapshot(
                 or not is_current_document(source_document, today)
             ):
                 raise HTTPException(
-                    status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    status.HTTP_422_UNPROCESSABLE_CONTENT,
                     "Every document source must be current and verified for this company",
                 )
             version = (
@@ -152,10 +162,90 @@ def _source_snapshot(
                 "label": source_document.filename,
                 "category": source_document.document_type,
                 "source_version_id": version.id if version else None,
+                "sha256": version.sha256 if version else source_document.sha256,
                 "source_locator": None,
                 "page_number": None,
             }
             all_sources[("document", source_document.id)] = source
+            section_sources.append(source)
+
+        for tender_source in section.tender_sources:
+            source_document = (
+                db.query(TenderDocument)
+                .join(Tender, Tender.id == TenderDocument.tender_id)
+                .filter(
+                    TenderDocument.id == tender_source.document_id,
+                    TenderDocument.tender_id == payload.tender_id,
+                    Tender.company_id == company_id,
+                )
+                .one_or_none()
+            )
+            if source_document is None or tender is None:
+                raise HTTPException(
+                    status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    "Tender sources must belong to the selected company tender",
+                )
+            latest_document = (
+                db.query(TenderDocument)
+                .filter_by(
+                    tender_id=tender.id,
+                    document_type=source_document.document_type,
+                )
+                .order_by(TenderDocument.version_number.desc())
+                .first()
+            )
+            if latest_document is None or latest_document.id != source_document.id:
+                raise HTTPException(
+                    status.HTTP_409_CONFLICT,
+                    "Tender sources must use the latest document version",
+                )
+            quote_span = locate_evidence_quote(
+                source_document.extracted_text, tender_source.quote
+            )
+            matching_segments = [
+                entry
+                for entry in source_document.source_map
+                if isinstance(entry, dict)
+                and quote_span is not None
+                and isinstance(entry.get("start"), int)
+                and isinstance(entry.get("end"), int)
+                and entry["start"] <= quote_span[0]
+                and entry["end"] >= quote_span[1]
+            ]
+            if (
+                source_document.extraction_status not in {"READY", "PARTIAL_OCR_REQUIRED"}
+                or quote_span is None
+                or (
+                    tender_source.source_locator is not None
+                    and not any(
+                        entry.get("locator") == tender_source.source_locator
+                        for entry in matching_segments
+                    )
+                )
+                or (
+                    tender_source.page_number is not None
+                    and not any(
+                        entry.get("page_number") == tender_source.page_number
+                        for entry in matching_segments
+                    )
+                )
+            ):
+                raise HTTPException(
+                    status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    "Tender source quotes and locations must match extracted tender evidence",
+                )
+            source = {
+                "source_type": "tender_document",
+                "id": source_document.id,
+                "label": source_document.filename,
+                "tender_id": tender.id,
+                "version_number": source_document.version_number,
+                "sha256": source_document.sha256,
+                "source_locator": tender_source.source_locator,
+                "page_number": tender_source.page_number,
+                "quote": source_document.extracted_text[quote_span[0] : quote_span[1]],
+            }
+            all_sources[("tender_document", source_document.id)] = source
             section_sources.append(source)
 
         sections.append(
@@ -666,6 +756,17 @@ def download_bid_package(
                         raise HTTPException(
                             status.HTTP_409_CONFLICT,
                             f"Generated document {item.key} must be independently approved",
+                        )
+                    provenance = validate_source_snapshot(
+                        db,
+                        company_id=company_id,
+                        document=source,
+                        today=datetime.now(UTC).date(),
+                    )
+                    if not provenance["current"]:
+                        raise HTTPException(
+                            status.HTTP_409_CONFLICT,
+                            f"Generated document {item.key} has missing or stale source provenance",
                         )
                     source_version = (
                         db.query(GeneratedDocumentVersion)

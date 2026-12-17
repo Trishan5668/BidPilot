@@ -1,4 +1,5 @@
 import asyncio
+import base64
 import getpass
 import hashlib
 import json
@@ -10,6 +11,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 import httpx
 import websockets
+from PIL import Image
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 from websockets.exceptions import ConnectionClosed
 
@@ -20,12 +22,14 @@ from app.automation.page_inspector import inspect_visible_page
 from app.automation.security_guard import (
     is_blocked_field_label,
     is_official_gem_url,
+    page_authentication_state,
     require_safe_page,
 )
 from app.automation.upload_manager import upload_approved_file
 
 MAX_MESSAGE_BYTES = 32_000
 MAX_APPROVED_DOWNLOAD_BYTES = 25 * 1024 * 1024
+MAX_BROWSER_PREVIEW_BYTES = 2 * 1024 * 1024
 
 
 class OpenTenderSourcePayload(BaseModel):
@@ -41,6 +45,7 @@ class OpenTenderSourcePayload(BaseModel):
 class OpenTenderSourceJob(BaseModel):
     id: str
     kind: Literal["open_tender_source"]
+    transfer_token: str | None = Field(default=None, min_length=40, max_length=128)
     payload: OpenTenderSourcePayload
 
     model_config = ConfigDict(extra="ignore")
@@ -58,6 +63,7 @@ class InspectCurrentPagePayload(BaseModel):
 class InspectCurrentPageJob(BaseModel):
     id: str
     kind: Literal["inspect_current_page"]
+    transfer_token: str | None = Field(default=None, min_length=40, max_length=128)
     payload: InspectCurrentPagePayload
 
     model_config = ConfigDict(extra="ignore")
@@ -211,8 +217,8 @@ def _safe_field_metadata(raw_fields: object) -> list[dict[str, object]]:
             "label": label,
             "required": bool(field.get("required", False)),
             "options": [
-                item.strip()[:100]
-                for item in options[:15]
+                item.strip()[:40]
+                for item in options[:2]
                 if isinstance(item, str) and item.strip()
             ],
         }
@@ -222,7 +228,7 @@ def _safe_field_metadata(raw_fields: object) -> list[dict[str, object]]:
         if isinstance(value, (str, bool)):
             metadata["value"] = value
         safe_fields.append(metadata)
-        if len(safe_fields) >= 30:
+        if len(safe_fields) >= 20:
             break
     return safe_fields
 
@@ -250,15 +256,51 @@ def _page_data(visible_text: str, raw_fields: object) -> dict[str, object]:
 
 async def _capture_visible_page(page) -> dict[str, object]:
     result = await inspect_visible_page(page)
-    return _page_data(
+    authentication_state = await page_authentication_state(page)
+    page_data = _page_data(
         str(result["visible_text"]),
         result["visible_field_metadata"],
-    ) | {
+    ) | authentication_state | {
         key: value
         for key, value in result.items()
         if key not in {"visible_text", "visible_field_metadata", "page_content_read",
                        "page_content_character_count", "page_content_sha256"}
     }
+    page_data["visible_text"] = str(page_data.get("visible_text", ""))[:2_500]
+    for key, limit, item_length in (
+        ("visible_buttons", 12, 80),
+        ("visible_final_action_buttons", 5, 80),
+        ("main_headings", 6, 120),
+        ("breadcrumbs", 4, 80),
+        ("visible_notices", 4, 120),
+    ):
+        items = page_data.get(key)
+        if isinstance(items, list):
+            page_data[key] = [
+                item[:item_length] for item in items[:limit] if isinstance(item, str)
+            ]
+    tables = page_data.get("visible_tables")
+    if isinstance(tables, list):
+        bounded_tables = []
+        for table in tables[:3]:
+            if not isinstance(table, dict):
+                continue
+            headings = table.get("headings")
+            rows = table.get("rows")
+            bounded_tables.append(
+                {
+                    "headings": [
+                        item[:60] for item in headings[:4] if isinstance(item, str)
+                    ] if isinstance(headings, list) else [],
+                    "rows": [
+                        [cell[:60] for cell in row[:4] if isinstance(cell, str)]
+                        for row in rows[:2]
+                        if isinstance(row, list)
+                    ] if isinstance(rows, list) else [],
+                }
+            )
+        page_data["visible_tables"] = bounded_tables
+    return page_data
 
 
 def _official_url(value: object) -> bool:
@@ -360,6 +402,41 @@ async def _fetch_agent_json(
     return result
 
 
+async def _upload_browser_screenshot(
+    endpoint: str,
+    transfer_token: str,
+    job_id: str,
+    encoded_image: object,
+) -> dict[str, object]:
+    if not isinstance(encoded_image, str):
+        raise ValueError("The local browser preview is invalid.")
+    try:
+        image = base64.b64decode(encoded_image, validate=True)
+    except (ValueError, base64.binascii.Error) as exc:
+        raise ValueError("The local browser preview is invalid.") from exc
+    if not image or len(image) > MAX_BROWSER_PREVIEW_BYTES:
+        raise ValueError("The local browser preview exceeds the transfer limit.")
+    url = f"{_agent_http_base(endpoint)}/agent/jobs/{job_id}/browser-screenshot"
+    async with httpx.AsyncClient(
+        timeout=30,
+        follow_redirects=False,
+        trust_env=False,
+    ) as client:
+        response = await client.post(
+            url,
+            content=image,
+            headers={
+                "Authorization": f"Bearer {transfer_token}",
+                "Content-Type": "image/jpeg",
+            },
+        )
+        response.raise_for_status()
+        result = response.json()
+    if not isinstance(result, dict) or not isinstance(result.get("sha256"), str):
+        raise ValueError("The server returned invalid browser preview metadata.")
+    return result
+
+
 async def _download_approved_document(
     endpoint: str,
     job: UploadApprovedDocumentJob,
@@ -418,6 +495,7 @@ async def _capture_result(
     *,
     label: str,
     include_page: bool = True,
+    share_screenshot: bool = False,
 ) -> dict[str, object]:
     page = await manager.active_page()
     screenshot_path, screenshot_hash = await manager.capture_screenshot(label)
@@ -427,6 +505,24 @@ async def _capture_result(
         "form_submitted": False,
         "requires_human_action": True,
     }
+    if share_screenshot:
+        from io import BytesIO
+
+        with Image.open(screenshot_path) as opened:
+            preview = opened.convert("RGB")
+            preview.thumbnail((1024, 768))
+            encoded = BytesIO()
+            for quality in (55, 40, 28):
+                encoded.seek(0)
+                encoded.truncate()
+                preview.save(encoded, format="JPEG", quality=quality, optimize=True)
+                if encoded.tell() <= MAX_BROWSER_PREVIEW_BYTES:
+                    break
+            if encoded.tell() > MAX_BROWSER_PREVIEW_BYTES:
+                raise ValueError("The browser preview exceeds the secure transfer limit.")
+        result["_browser_screenshot_base64"] = base64.b64encode(
+            encoded.getvalue()
+        ).decode("ascii")
     if include_page:
         result.update(await _capture_visible_page(page))
     result["browser_state"] = await manager.state()
@@ -479,7 +575,8 @@ async def _tender_identity_is_visible(
     tender_external_id: str,
     allow_localhost: bool = False,
 ) -> bool:
-    await require_safe_page(page, allow_localhost=allow_localhost)
+    if not is_official_gem_url(page.url, allow_localhost=allow_localhost):
+        return False
     page_details = await inspect_visible_page(page)
     page_identity = re.sub(
         r"\s+",
@@ -517,9 +614,19 @@ async def _execute_job(
             if not _official_url(job.payload.url):
                 raise ValueError("The task URL is not an allowed HTTPS GeM host.")
             page = await manager.navigate(job.payload.url)
-            result = await _capture_result(manager, label=f"open-{job.id}")
+            result = await _capture_result(
+                manager,
+                label=f"open-{job.id}",
+                share_screenshot=True,
+            )
             result["title"] = (await page.title())[:500]
             result["final_url"] = _safe_page_url(page.url)
+            result["tender_identity_verified"] = await _tender_identity_is_visible(
+                page,
+                tender_title=job.payload.tender_title,
+                tender_external_id=job.payload.tender_external_id,
+                allow_localhost=manager.allow_localhost,
+            )
             return result, {
                 "id": job.payload.tender_id,
                 "title": job.payload.tender_title,
@@ -527,20 +634,31 @@ async def _execute_job(
             }
         if kind == "inspect_current_page":
             job = InspectCurrentPageJob.model_validate(raw_job)
-            if active_tender is None or active_tender["id"] != job.payload.tender_id:
-                raise ValueError(
-                    "Open the selected tender in this agent session before inspecting it."
-                )
             page = await manager.active_page()
+            if not is_official_gem_url(page.url, allow_localhost=manager.allow_localhost):
+                raise ValueError("Navigate to the official GeM site before capturing the page.")
             identity_verified = await _tender_identity_is_visible(
                 page,
                 tender_title=job.payload.tender_title,
                 tender_external_id=job.payload.tender_external_id,
                 allow_localhost=manager.allow_localhost,
             )
-            result = await _capture_result(manager, label=f"inspect-{job.id}")
+            result = await _capture_result(
+                manager,
+                label=f"inspect-{job.id}",
+                share_screenshot=True,
+            )
             result["tender_identity_verified"] = identity_verified
-            return result, active_tender
+            restored_tender = (
+                {
+                    "id": job.payload.tender_id,
+                    "title": job.payload.tender_title,
+                    "external_id": job.payload.tender_external_id,
+                }
+                if identity_verified
+                else None
+            )
+            return result, restored_tender
         if kind == "save_and_verify_draft":
             job = SaveAndVerifyDraftJob.model_validate(raw_job)
             if active_tender is None or active_tender["id"] != job.payload.tender_id:
@@ -812,6 +930,19 @@ async def run_agent(endpoint: str, token: str) -> None:
                         token,
                         active_tender,
                     )
+                    encoded_screenshot = result.pop("_browser_screenshot_base64", None)
+                    if encoded_screenshot is not None:
+                        transfer_token = raw_job.get("transfer_token")
+                        if not isinstance(transfer_token, str):
+                            raise ValueError("The browser preview transfer was not authorized.")
+                        screenshot = await _upload_browser_screenshot(
+                            endpoint,
+                            transfer_token,
+                            job_id,
+                            encoded_screenshot,
+                        )
+                        result["browser_screenshot_available"] = True
+                        result["browser_screenshot_sha256"] = screenshot["sha256"]
                 except Exception as exc:
                     print(f"Agent job {job_id} stopped safely: {type(exc).__name__}: {exc}")
                     await socket.send(

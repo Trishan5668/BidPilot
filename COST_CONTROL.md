@@ -3,8 +3,8 @@
 ## Provider and processing defaults
 
 - Gemini is the only AI provider. AI is disabled by default (`AI_ENABLED=false`); Bedrock and automatic provider fallback are not configured.
-- The operator must explicitly configure `GEMINI_API_KEY`, enable AI, and set a positive `AI_MONTHLY_TOKEN_LIMIT`. Each tender-analysis request also requires an explicit user confirmation that the selected document text may be sent to Gemini.
-- The API reserves tokens against a per-company monthly limit before making a Gemini request and records actual token usage. A missing budget or exhausted budget blocks the request. Provider pricing is not embedded as a default; optional price settings only calculate an estimate when an operator supplies current values.
+- The operator must explicitly configure `GEMINI_API_KEY`, enable AI, and set a positive `AI_MONTHLY_TOKEN_LIMIT`. Chat and tender-analysis requests each require explicit user confirmation before sending message context or selected document text to Gemini.
+- The API reserves tokens against one shared per-company monthly limit before chat, tender-analysis, or orchestration requests, records token usage, and blocks exhausted budgets. Chat execution is also bounded by `AI_MAX_EXECUTION_SECONDS`. Provider pricing is not embedded as a default; optional price settings only calculate an estimate when an operator supplies current values.
 - The `gemini-smoke-test` endpoint requires explicit external-processing consent and uses a fixed prompt with no function tools. Use it with a disposable company/tender after operator enablement; it validates the fixed response marker and records usage without changing bid data. It is not run automatically.
 - OCR is local Tesseract processing and is disabled by default (`OCR_ENABLED=false`). It does not call a paid cloud OCR service. Operators must install Tesseract and the required language packs before enabling it.
 - ClamAV scanning is optional in development and required by production configuration. The repository does not provision a scanner service.

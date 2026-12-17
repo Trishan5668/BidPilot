@@ -935,13 +935,6 @@ def analyze_tender_with_ai(
         )
         .filter(
             AIUsageRecord.company_id == company_id,
-            AIUsageRecord.task_type.in_(
-                {
-                    "tender_analysis",
-                    "tender_analysis_failed",
-                    "tender_analysis_reservation",
-                }
-            ),
             AIUsageRecord.created_at >= month_start,
         )
         .scalar()

@@ -32,8 +32,10 @@ import AgentWorkspace from "@/components/AgentWorkspace";
 import TeamWorkspace from "@/components/TeamWorkspace";
 import ParticipationWorkspace from "@/components/ParticipationWorkspace";
 import PDFMergerWorkspace from "@/components/PDFMergerWorkspace";
+import ChatWorkspace from "@/components/ChatWorkspace";
 
 type View =
+  | "chat"
   | "dashboard"
   | "clients"
   | "vault"
@@ -48,6 +50,7 @@ type View =
   | "planned";
 
 const navigation: { label: string; view: View; icon: string }[] = [
+  { label: "Work chat", view: "chat", icon: "✳" },
   { label: "Dashboard", view: "dashboard", icon: "◫" },
   { label: "Clients", view: "clients", icon: "▦" },
   { label: "Company Team", view: "team", icon: "♧" },
@@ -97,7 +100,7 @@ function parseFactValue(value: string): Record<string, unknown> {
 export default function Home() {
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
-  const [view, setView] = useState<View>("dashboard");
+  const [view, setView] = useState<View>("chat");
   const [summary, setSummary] = useState<DashboardSummary>(emptySummary);
   const [companies, setCompanies] = useState<Company[]>([]);
   const [loading, setLoading] = useState(false);
@@ -171,7 +174,7 @@ export default function Home() {
       setUser(null);
       setCompanies([]);
       setSummary(emptySummary);
-      setView("dashboard");
+      setView("chat");
       invitationAttempted.current = "";
     }
   }
@@ -180,11 +183,13 @@ export default function Home() {
   if (!user) return <AuthScreen onAuthenticated={signIn} initialNotice={notice} />;
 
   const pageTitle =
-    view === "dashboard"
-      ? "Overview"
-      : view === "planned"
-        ? "Workspace"
-        : navigation.find((item) => item.view === view)?.label ?? "Workspace";
+    view === "chat"
+      ? "Work chat"
+      : view === "dashboard"
+        ? "Overview"
+        : view === "planned"
+          ? "Workspace"
+          : navigation.find((item) => item.view === view)?.label ?? "Workspace";
 
   return (
     <main className="min-h-screen bg-canvas">
@@ -231,9 +236,9 @@ export default function Home() {
           })}
         </nav>
         <div className="mt-auto rounded-xl bg-[#f5f8f5] p-4">
-          <p className="text-xs font-semibold text-ink">Guided workflow</p>
+          <p className="text-xs font-semibold text-ink">Company workspaces</p>
           <p className="mt-1 text-[11px] leading-5 text-[#78857e]">
-            Product evidence and deterministic eligibility checks are tracked here for review.
+            Chat is company scoped. Use the workspaces above for tender preparation and review.
           </p>
         </div>
       </aside>
@@ -245,7 +250,9 @@ export default function Home() {
               {pageTitle}
             </p>
             <p className="mt-0.5 text-[11px] text-[#87938c]">
-              Bid preparation, grounded in verified information
+              {view === "chat"
+                ? "A company scoped workspace for GeM work"
+                : "Bid preparation, grounded in verified information"}
             </p>
           </div>
           <div className="flex items-center gap-3">
@@ -259,33 +266,37 @@ export default function Home() {
           </div>
         </header>
 
-        <div className="mx-auto max-w-[1320px] px-5 py-8 md:px-9 md:py-10">
-          {notice && <Notice message={notice} />}
-          {loading && (
-            <p className="mb-4 text-xs text-[#78857e]" role="status">
-              Updating workspace…
-            </p>
-          )}
-          {view === "dashboard" && (
-            <Dashboard summary={summary} companies={companies} onNavigate={setView} />
-          )}
-          {view === "clients" && (
-            <Clients
-              companies={companies}
-              onCreated={() => void loadWorkspace()}
-            />
-          )}
-          {view === "vault" && <CompanyVault companies={companies} />}
-          {view === "tenders" && <TenderWorkspace companies={companies} />}
-          {view === "eligibility" && <EligibilityWorkspace companies={companies} />}
-          {view === "products" && <ProductsWorkspace companies={companies} />}
-          {view === "documents" && <DocumentsWorkspace companies={companies} />}
-          {view === "agent" && <AgentWorkspace companies={companies} />}
-          {view === "team" && <TeamWorkspace companies={companies} />}
-          {view === "participation" && <ParticipationWorkspace companies={companies} />}
-          {view === "pdf_merger" && <PDFMergerWorkspace companies={companies} />}
-          {view === "planned" && <PlannedView />}
-        </div>
+        {view === "chat" ? (
+          <ChatWorkspace companies={companies} />
+        ) : (
+          <div className="mx-auto max-w-[1320px] px-5 py-8 md:px-9 md:py-10">
+            {notice && <Notice message={notice} />}
+            {loading && (
+              <p className="mb-4 text-xs text-[#78857e]" role="status">
+                Updating workspace…
+              </p>
+            )}
+            {view === "dashboard" && (
+              <Dashboard summary={summary} companies={companies} onNavigate={setView} />
+            )}
+            {view === "clients" && (
+              <Clients
+                companies={companies}
+                onCreated={() => void loadWorkspace()}
+              />
+            )}
+            {view === "vault" && <CompanyVault companies={companies} />}
+            {view === "tenders" && <TenderWorkspace companies={companies} />}
+            {view === "eligibility" && <EligibilityWorkspace companies={companies} />}
+            {view === "products" && <ProductsWorkspace companies={companies} />}
+            {view === "documents" && <DocumentsWorkspace companies={companies} />}
+            {view === "agent" && <AgentWorkspace companies={companies} />}
+            {view === "team" && <TeamWorkspace companies={companies} />}
+            {view === "participation" && <ParticipationWorkspace companies={companies} />}
+            {view === "pdf_merger" && <PDFMergerWorkspace companies={companies} />}
+            {view === "planned" && <PlannedView />}
+          </div>
+        )}
       </section>
     </main>
   );

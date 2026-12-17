@@ -51,6 +51,7 @@ class Settings(BaseSettings):
     ai_max_input_characters: int = 100_000
     ai_max_output_tokens: int = 4_000
     ai_timeout_seconds: int = 45
+    ai_max_execution_seconds: int = 90
     ai_input_price_microusd_per_million: int | None = None
     ai_output_price_microusd_per_million: int | None = None
 
@@ -172,6 +173,13 @@ class Settings(BaseSettings):
     def validate_ai_timeout(cls, value: int) -> int:
         if not 1 <= value <= 180:
             raise ValueError("AI_TIMEOUT_SECONDS must be between 1 and 180")
+        return value
+
+    @field_validator("ai_max_execution_seconds")
+    @classmethod
+    def validate_ai_max_execution_seconds(cls, value: int) -> int:
+        if not 1 <= value <= 600:
+            raise ValueError("AI_MAX_EXECUTION_SECONDS must be between 1 and 600")
         return value
 
     @field_validator("ocr_languages")

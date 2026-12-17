@@ -156,6 +156,19 @@ def test_reference_tender_annexure_vault_readiness_and_exact_bid_zip(client):
         annexure_bytes,
         "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
     )
+    source_snapshot = [
+        {
+            "source_type": "tender_document",
+            "id": tender_document_id,
+            "label": tender_path.name,
+            "tender_id": tender_id,
+            "version_number": 1,
+            "sha256": hashlib.sha256(tender_bytes).hexdigest(),
+            "source_locator": extraction.source_map[0]["locator"],
+            "page_number": extraction.source_map[0]["page_number"],
+            "quote": quote,
+        }
+    ]
 
     db = SessionLocal()
     try:
@@ -242,13 +255,7 @@ def test_reference_tender_annexure_vault_readiness_and_exact_bid_zip(client):
                 document_kind="annexure",
                 storage_key=annexure_key,
                 sections=[],
-                source_snapshot=[
-                    {
-                        "kind": "mock_test_data",
-                        "reference_tender_document_id": tender_document_id,
-                        "requirement_id": requirement_id,
-                    }
-                ],
+                source_snapshot=source_snapshot,
                 content_hash=hashlib.sha256(annexure_bytes).hexdigest(),
                 current_version=1,
                 status="approved",
@@ -265,13 +272,7 @@ def test_reference_tender_annexure_vault_readiness_and_exact_bid_zip(client):
                 storage_key=annexure_key,
                 content_hash=hashlib.sha256(annexure_bytes).hexdigest(),
                 sections=[],
-                source_snapshot=[
-                    {
-                        "kind": "mock_test_data",
-                        "reference_tender_document_id": tender_document_id,
-                        "requirement_id": requirement_id,
-                    }
-                ],
+                source_snapshot=source_snapshot,
                 created_by=user_id,
             )
         )

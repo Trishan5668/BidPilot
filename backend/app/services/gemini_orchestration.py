@@ -209,16 +209,6 @@ class GeminiOrchestrator:
             .filter(
                 AIUsageRecord.company_id == self.company_id,
                 AIUsageRecord.created_at >= month_start,
-                AIUsageRecord.task_type.in_(
-                    {
-                        "gemini_orchestration",
-                        "gemini_orchestration_failed",
-                        "gemini_orchestration_reservation",
-                        "gemini_smoke_test",
-                        "gemini_smoke_test_failed",
-                        "gemini_smoke_test_reservation",
-                    }
-                ),
             )
             .scalar()
             or 0
@@ -435,16 +425,6 @@ class GeminiOrchestrator:
             .filter(
                 AIUsageRecord.company_id == self.company_id,
                 AIUsageRecord.created_at >= month_start,
-                AIUsageRecord.task_type.in_(
-                    {
-                        "gemini_orchestration",
-                        "gemini_orchestration_failed",
-                        "gemini_orchestration_reservation",
-                        "gemini_smoke_test",
-                        "gemini_smoke_test_failed",
-                        "gemini_smoke_test_reservation",
-                    }
-                ),
             )
             .scalar()
             or 0

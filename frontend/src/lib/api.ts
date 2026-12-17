@@ -23,6 +23,127 @@ export type Company = {
   created_at: string;
 };
 
+export type Conversation = {
+  id: string;
+  company_id: string;
+  title: string;
+  archived_at: string | null;
+  created_at: string;
+  updated_at: string;
+  preview: string | null;
+};
+
+export type ConversationAttachment = {
+  id: string;
+  filename: string;
+  sha256: string;
+  category: string;
+};
+
+export type AgentActivity = {
+  tool: string;
+  status: string;
+  summary: string;
+};
+
+export type ConversationMessage = {
+  id: string;
+  conversation_id: string;
+  company_id: string;
+  role: "user" | "assistant";
+  content: string;
+  attachments: ConversationAttachment[];
+  details: {
+    status?: string;
+    model_id?: string;
+    activity?: AgentActivity[];
+    input_tokens?: number;
+    output_tokens?: number;
+    [key: string]: unknown;
+  };
+  created_at: string;
+};
+
+export type AgentPlanStep = {
+  title: string;
+  rationale: string;
+  status: "pending" | "in_progress" | "completed" | "blocked";
+};
+
+export type AgentExecutionEvent = {
+  id: string;
+  sequence: number;
+  kind: string;
+  status: string;
+  detail: Record<string, unknown>;
+  created_at: string;
+};
+
+export type AgentExecution = {
+  id: string;
+  company_id: string;
+  conversation_id: string;
+  user_message_id: string;
+  status: "queued" | "running" | "paused" | "awaiting_user" | "interrupted" | "failed" | "completed" | "cancelled";
+  plan: AgentPlanStep[];
+  pending_question: { question: string; options: string[] } | null;
+  pause_requested: boolean;
+  cancel_requested: boolean;
+  attempt_count: number;
+  tool_call_count: number;
+  input_tokens: number;
+  output_tokens: number;
+  error_code: string | null;
+  error_message: string | null;
+  heartbeat_at: string | null;
+  started_at: string | null;
+  paused_at: string | null;
+  completed_at: string | null;
+  created_at: string;
+  updated_at: string;
+  events: AgentExecutionEvent[];
+};
+
+export type AgentExecutionStart = {
+  execution: AgentExecution;
+  message: ConversationMessage;
+};
+
+export type SharedBrowserObservation = {
+  job_id: string;
+  tender_id: string | null;
+  observed_at: string;
+  login_required: boolean;
+  security_challenge_detected: boolean;
+  requires_human_intervention: boolean;
+  tender_identity_verified: boolean;
+  current_url: string | null;
+  page_title: string;
+  browser_state: { running: boolean; open_tab_count: number };
+  screenshot_available: boolean;
+  visible_text: string;
+  main_headings: string[];
+  visible_notices: string[];
+  visible_buttons: string[];
+  visible_fields: { label: string; type: string; required: boolean }[];
+  table_headings: string[][];
+};
+
+export type SharedBrowserState = {
+  can_control: boolean;
+  connected: boolean;
+  devices: { id: string; name: string; last_seen_at: string | null }[];
+  latest_job: {
+    id: string;
+    kind: string;
+    status: string;
+    tender_id: string | null;
+    updated_at: string;
+  } | null;
+  latest_observation: SharedBrowserObservation | null;
+  screenshot_job_id: string | null;
+};
+
 export type CompanyRole = "owner" | "admin" | "editor" | "viewer";
 
 export type DocumentTemplateField = {
@@ -358,6 +479,12 @@ export type DraftSectionInput = {
   body: string;
   source_fact_ids: string[];
   source_document_ids: string[];
+  tender_sources?: {
+    document_id: string;
+    quote: string;
+    source_locator?: string | null;
+    page_number?: number | null;
+  }[];
 };
 
 export type GeneratedDocument = {
@@ -373,7 +500,7 @@ export type GeneratedDocument = {
     heading: string;
     body: string;
     sources: {
-      source_type: "fact" | "document";
+      source_type: "fact" | "document" | "tender_document";
       id: string;
       label: string;
       [key: string]: unknown;

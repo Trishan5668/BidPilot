@@ -7,7 +7,7 @@ Run backend checks from `backend/`:
 ```powershell
 python -m pytest -q
 python -m compileall -q app migrations tests
-python -m ruff check app\automation\gem_adapters.py app\automation\upload_manager.py app\local_agent.py app\schemas\agent.py app\api\routes\bid_preparation.py app\services\bid_preparation.py app\services\gemini_orchestration.py tests\test_browser_automation.py tests\test_agent_automation_api.py tests\test_bid_preparation.py
+python -m ruff check app\automation\gem_adapters.py app\automation\upload_manager.py app\local_agent.py app\schemas\agent.py app\api\routes\bid_preparation.py app\services\bid_preparation.py app\services\gemini_orchestration.py app\api\routes\conversations.py app\schemas\conversations.py app\services\agent_runtime.py app\services\agent_tools.py app\services\chat_agent.py tests\test_browser_automation.py tests\test_agent_automation_api.py tests\test_bid_preparation.py tests\test_conversations.py
 python -m ruff check app\api\routes\agent.py --ignore E501
 alembic upgrade head
 alembic check
@@ -30,6 +30,8 @@ npm run tauri:build
 
 Backend tests cover authentication, company access control, tenant isolation, Vault upload/version/fact review, local extraction/OCR-required behavior, tender source documents and requirements, deterministic eligibility, product evidence, approvals, participation, and local-agent job/device lifecycle.
 
+Conversation tests cover company-scoped history, rename/archive/restore/delete, per-request external-processing consent, Vault attachments, and the mocked Gemini tool-call path with persisted tool activity. Persistent pause/resume/cancel and human-escalation controls still need dedicated lifecycle tests.
+
 Gemini orchestration tests cover structured tool calls, disabled mode, timeout auditing, token usage, and explicit external-processing consent. The fixed-prompt smoke-test endpoint is mocked for success and invalid-response handling; it sends no function tools and was not called against the live provider.
 
 Document automation tests cover the supplied Annexure 1–12 DOCX, split-run replacement, tables, headers/footers, pre-populated seller-data removal, explicit declaration confirmation, PDF form fields, coordinate placement, signature authorization, page rendering, and preview metadata exposure through CORS.
@@ -44,10 +46,11 @@ There is no standalone frontend component-test runner. TypeScript validation and
 
 ## Verification record
 
-- Full backend suite: `python -m pytest -ra` — **87 passed**, with 2 Starlette deprecation warnings (204.66 seconds).
-- `python -m compileall -q app migrations tests` passed. Ruff passed for changed backend modules; `E501` was ignored for the large agent route because it contains pre-existing overlength lines.
-- Frontend `npm run typecheck` and `npm run build` both passed. No standalone frontend component-test runner is configured.
-- `alembic upgrade head` and `alembic check` passed; no new migration was required for the save/read-back job.
+- Full backend suite: `python -m pytest` — **90 passed**, with 2 Starlette deprecation warnings (185.13 seconds).
+- Changed conversation/runtime modules and the conversation test pass Ruff. `python -m compileall -q app` passed.
+- The 90-test result above predates Milestone 2; the full backend suite was not rerun after the execution runtime changes.
+- Frontend `npx tsc --noEmit` and `npm run build` passed. No standalone frontend component-test runner is configured.
+- The full Alembic chain, including the agent execution migration, upgraded successfully and `alembic check` reported no schema drift on a temporary SQLite database. No migration was applied to a user or production database.
 - Gemini was not called in this verification. Runtime configuration has `AI_ENABLED=false`, `AI_MONTHLY_TOKEN_LIMIT=0`, and a configured backend Gemini key; therefore the operator enablement/budget gate correctly prevented a live request. The non-mutating smoke endpoint can be called only after operator enablement and positive budget configuration.
 - DOCX tests assert structural and formatting invariants, not rendered pixel comparison. LibreOffice was not available for automated DOCX rendering in this environment; human visual inspection remains required.
 

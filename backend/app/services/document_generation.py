@@ -45,7 +45,20 @@ def build_draft_docx(
             source_paragraph.add_run("Source references: ").bold = True
             source_paragraph.add_run(
                 "; ".join(
-                    f"{source['label']} [{source['source_type']}:{source['id']}]"
+                    (
+                        f"{source['label']} [{source['source_type']}:{source['id']}]"
+                        + (
+                            f", page {source['page_number']}"
+                            if source.get("page_number") is not None
+                            else ""
+                        )
+                        + (
+                            f", {source['source_locator']}"
+                            if source.get("source_locator")
+                            else ""
+                        )
+                        + (f' — “{source["quote"]}”' if source.get("quote") else "")
+                    )
                     for source in sources
                 )
             )

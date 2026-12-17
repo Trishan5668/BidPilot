@@ -4,11 +4,27 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
+class TenderDraftSource(BaseModel):
+    document_id: str = Field(min_length=1, max_length=36)
+    quote: str = Field(min_length=1, max_length=2_000)
+    source_locator: str | None = Field(default=None, max_length=255)
+    page_number: int | None = Field(default=None, ge=1)
+
+    @field_validator("quote")
+    @classmethod
+    def normalize_quote(cls, value: str) -> str:
+        normalized = value.strip()
+        if not normalized:
+            raise ValueError("Tender source quote cannot be blank")
+        return normalized
+
+
 class DraftSection(BaseModel):
     heading: str = Field(min_length=1, max_length=200)
     body: str = Field(min_length=1, max_length=20_000)
     source_fact_ids: list[str] = Field(default_factory=list, max_length=100)
     source_document_ids: list[str] = Field(default_factory=list, max_length=100)
+    tender_sources: list[TenderDraftSource] = Field(default_factory=list, max_length=100)
 
     @field_validator("heading", "body")
     @classmethod
@@ -24,6 +40,16 @@ class DraftSection(BaseModel):
             raise ValueError("A source fact cannot be linked more than once in a section")
         if len(set(self.source_document_ids)) != len(self.source_document_ids):
             raise ValueError("A source document cannot be linked more than once in a section")
+        tender_source_ids = [source.document_id for source in self.tender_sources]
+        if len(set(tender_source_ids)) != len(tender_source_ids):
+            raise ValueError("A tender source cannot be linked more than once in a section")
+        total_sources = (
+            len(self.source_fact_ids)
+            + len(self.source_document_ids)
+            + len(self.tender_sources)
+        )
+        if total_sources > 100:
+            raise ValueError("A section cannot cite more than 100 source records")
         return self
 
 
@@ -44,8 +70,21 @@ class GeneratedDocumentCreate(BaseModel):
     @model_validator(mode="after")
     def bound_document_size(self) -> "GeneratedDocumentCreate":
         total_characters = sum(
-            len(section.heading) + len(section.body) for section in self.sections
+            len(section.heading)
+            + len(section.body)
+            + sum(len(source.quote) for source in section.tender_sources)
+            + sum(len(source_id) for source_id in section.source_fact_ids)
+            + sum(len(source_id) for source_id in section.source_document_ids)
+            for section in self.sections
         )
+        source_count = sum(
+            len(section.source_fact_ids)
+            + len(section.source_document_ids)
+            + len(section.tender_sources)
+            for section in self.sections
+        )
+        if source_count > 300:
+            raise ValueError("A generated document cannot cite more than 300 source records")
         if total_characters > 100_000:
             raise ValueError("Generated document content must not exceed 100 KB")
         return self

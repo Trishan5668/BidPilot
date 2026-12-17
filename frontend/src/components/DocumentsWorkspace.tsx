@@ -269,6 +269,16 @@ export default function DocumentsWorkspace({ companies }: { companies: Company[]
         source_document_ids: selected.sections[0]?.sources
           .filter((source) => source.source_type === "document")
           .map((source) => source.id) ?? [],
+        tender_sources: selected.sections[0]?.sources
+          .filter((source) => source.source_type === "tender_document")
+          .map((source) => ({
+            document_id: source.id,
+            quote: typeof source.quote === "string" ? source.quote : "",
+            source_locator:
+              typeof source.source_locator === "string" ? source.source_locator : null,
+            page_number:
+              typeof source.page_number === "number" ? source.page_number : null,
+          })) ?? [],
       };
       const next = await apiRequest<GeneratedDocument>(
         `/companies/${companyId}/generated-documents/${selected.id}`,

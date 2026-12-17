@@ -6,6 +6,7 @@ import logging
 import re
 import secrets
 from datetime import UTC, datetime, timedelta
+from io import BytesIO
 from urllib.parse import quote, urlsplit
 
 from fastapi import (
@@ -13,12 +14,15 @@ from fastapi import (
     Depends,
     Header,
     HTTPException,
+    Request,
     Response,
     WebSocket,
     WebSocketDisconnect,
     status,
 )
+from PIL import Image, UnidentifiedImageError
 from sqlalchemy.orm import Session
+from starlette.concurrency import run_in_threadpool
 
 from app.api.deps import get_current_user, require_company_role
 from app.automation.security_guard import is_blocked_field_label
@@ -59,6 +63,7 @@ from app.schemas.agent import (
     SubmissionPreflightRequest,
 )
 from app.services.bid_package import verify_bid_package_snapshot
+from app.services.browser_observations import latest_browser_job, safe_browser_observation
 from app.services.eligibility import is_current_verified_fact
 from app.services.storage import StorageObjectNotFound, StorageUnavailable, get_storage
 
@@ -67,6 +72,7 @@ logger = logging.getLogger(__name__)
 READ_ROLES = {CompanyRole.owner, CompanyRole.admin, CompanyRole.editor, CompanyRole.viewer}
 WRITE_ROLES = {CompanyRole.owner, CompanyRole.admin, CompanyRole.editor}
 MAX_AGENT_MESSAGE_BYTES = 25_000
+MAX_BROWSER_PREVIEW_BYTES = 2 * 1024 * 1024
 
 
 def _credential_hash(token: str) -> str:
@@ -378,7 +384,10 @@ def _assigned_transfer_job(
         .one_or_none()
     )
     if job is None or job.device_id is None or not isinstance(job.checkpoint, dict):
-        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "The transfer token is invalid or expired")
+        raise HTTPException(
+            status.HTTP_401_UNAUTHORIZED,
+            "The transfer token is invalid or expired",
+        )
     checkpoint = job.checkpoint
     expected_hash = checkpoint.get("transfer_token_hash")
     expires_at = checkpoint.get("transfer_token_expires_at")
@@ -395,10 +404,16 @@ def _assigned_transfer_job(
         or checkpoint.get("transfer_token_used") is True
         or expires <= datetime.now(UTC)
     ):
-        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "The transfer token is invalid or expired")
+        raise HTTPException(
+            status.HTTP_401_UNAUTHORIZED,
+            "The transfer token is invalid or expired",
+        )
     device = db.get(AgentDevice, job.device_id)
     if device is None or device.revoked_at is not None:
-        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "The transfer token is invalid or expired")
+        raise HTTPException(
+            status.HTTP_401_UNAUTHORIZED,
+            "The transfer token is invalid or expired",
+        )
     job = _assigned_agent_job(
         db,
         device=device,
@@ -492,6 +507,218 @@ def revoke_device(
         db.commit()
         db.refresh(device)
     return device
+
+
+@router.get("/companies/{company_id}/agent/browser")
+def read_shared_browser_state(
+    company_id: str,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict[str, object]:
+    _require_company(db, company_id, user)
+    membership = (
+        db.query(CompanyMember.role)
+        .filter_by(company_id=company_id, user_id=user.id)
+        .one_or_none()
+    )
+    now = datetime.now(UTC)
+    connected_devices = (
+        db.query(AgentDevice, AgentSession)
+        .join(CompanyMember, CompanyMember.user_id == AgentDevice.user_id)
+        .join(Company, Company.id == CompanyMember.company_id)
+        .join(AgentSession, AgentSession.device_id == AgentDevice.id)
+        .join(User, User.id == AgentDevice.user_id)
+        .filter(
+            CompanyMember.company_id == company_id,
+            CompanyMember.role.in_(WRITE_ROLES),
+            Company.is_archived.is_(False),
+            User.is_active.is_(True),
+            AgentDevice.revoked_at.is_(None),
+            AgentDevice.last_seen_at >= now - timedelta(seconds=45),
+            AgentSession.disconnected_at.is_(None),
+        )
+        .order_by(AgentDevice.last_seen_at.desc())
+        .all()
+    )
+    devices_by_id: dict[str, dict[str, object]] = {}
+    for device, _session in connected_devices:
+        devices_by_id.setdefault(
+            device.id,
+            {
+                "id": device.id,
+                "name": device.name,
+                "last_seen_at": device.last_seen_at.isoformat() if device.last_seen_at else None,
+            },
+        )
+    latest_job = (
+        db.query(AutomationJob)
+        .filter(
+            AutomationJob.company_id == company_id,
+            AutomationJob.kind.in_(("open_tender_source", "inspect_current_page")),
+        )
+        .order_by(AutomationJob.updated_at.desc())
+        .first()
+    )
+    observation_job = latest_browser_job(db, company_id)
+    observation = safe_browser_observation(observation_job) if observation_job else None
+    return {
+        "can_control": bool(membership and membership.role in WRITE_ROLES),
+        "connected": bool(devices_by_id),
+        "devices": list(devices_by_id.values()),
+        "latest_job": (
+            {
+                "id": latest_job.id,
+                "kind": latest_job.kind,
+                "status": latest_job.status,
+                "tender_id": latest_job.payload.get("tender_id"),
+                "updated_at": latest_job.updated_at.isoformat(),
+            }
+            if latest_job
+            else None
+        ),
+        "latest_observation": observation,
+        "screenshot_job_id": (
+            observation_job.id
+            if observation_job
+            and isinstance(observation_job.checkpoint, dict)
+            and isinstance(observation_job.checkpoint.get("browser_screenshot_key"), str)
+            else None
+        ),
+    }
+
+
+@router.post("/agent/jobs/{job_id}/browser-screenshot")
+async def upload_browser_screenshot(
+    job_id: str,
+    request: Request,
+    authorization: str | None = Header(default=None),
+    db: Session = Depends(get_db),
+) -> dict[str, object]:
+    content_type = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+    if content_type != "image/jpeg":
+        raise HTTPException(status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, "A JPEG preview is required")
+    content_length = request.headers.get("content-length")
+    if content_length is not None:
+        try:
+            declared_size = int(content_length)
+        except ValueError:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, "Invalid preview size") from None
+        if declared_size > MAX_BROWSER_PREVIEW_BYTES:
+            raise HTTPException(status.HTTP_413_CONTENT_TOO_LARGE, "The preview is too large")
+    received = bytearray()
+    async for chunk in request.stream():
+        received.extend(chunk)
+        if len(received) > MAX_BROWSER_PREVIEW_BYTES:
+            raise HTTPException(status.HTTP_413_CONTENT_TOO_LARGE, "The preview is too large")
+    image_bytes = bytes(received)
+    if not image_bytes:
+        raise HTTPException(status.HTTP_413_CONTENT_TOO_LARGE, "The preview is empty or too large")
+    try:
+        with Image.open(BytesIO(image_bytes)) as image:
+            if image.format != "JPEG" or image.width > 1_024 or image.height > 768:
+                raise ValueError("Unexpected preview format or dimensions")
+            image.verify()
+    except (Image.DecompressionBombError, UnidentifiedImageError, OSError, ValueError):
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "The preview is invalid",
+        ) from None
+
+    candidate = (
+        db.query(AutomationJob)
+        .filter_by(id=job_id, status="in_progress")
+        .one_or_none()
+    )
+    if candidate is None or candidate.kind not in {"open_tender_source", "inspect_current_page"}:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Active browser job not found")
+    job = _assigned_transfer_job(
+        db,
+        job_id=job_id,
+        expected_kind=candidate.kind,
+        authorization=authorization,
+    )
+    if job.company_id is None or job.device_id is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Active browser job not found")
+    screenshot_hash = hashlib.sha256(image_bytes).hexdigest()
+    storage_key = f"agent-browser/{job.company_id}/{job.device_id}/{job.id}.jpg"
+    try:
+        storage = get_storage()
+        await run_in_threadpool(storage.put_bytes, storage_key, image_bytes, "image/jpeg")
+    except (StorageUnavailable, RuntimeError) as exc:
+        logger.warning("Browser preview storage unavailable: %s", type(exc).__name__)
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "The private browser preview could not be stored",
+        ) from exc
+    checkpoint = dict(job.checkpoint or {})
+    checkpoint.update(
+        {
+            "browser_screenshot_key": storage_key,
+            "browser_screenshot_sha256": screenshot_hash,
+            "browser_screenshot_size_bytes": len(image_bytes),
+            "browser_screenshot_content_type": "image/jpeg",
+        }
+    )
+    job.checkpoint = checkpoint
+    job.updated_at = utc_now()
+    db.add(
+        AuditLog(
+            user_id=job.created_by,
+            company_id=job.company_id,
+            action="agent_browser.preview_captured",
+            resource_type="automation_job",
+            resource_id=job.id,
+            details={"sha256": screenshot_hash, "size_bytes": len(image_bytes)},
+        )
+    )
+    db.commit()
+    return {"sha256": screenshot_hash, "size_bytes": len(image_bytes)}
+
+
+@router.get("/companies/{company_id}/agent/jobs/{job_id}/screenshot")
+def read_browser_screenshot(
+    company_id: str,
+    job_id: str,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> Response:
+    _require_company(db, company_id, user)
+    job = (
+        db.query(AutomationJob)
+        .filter(
+            AutomationJob.id == job_id,
+            AutomationJob.company_id == company_id,
+            AutomationJob.kind.in_(("open_tender_source", "inspect_current_page")),
+            AutomationJob.status == "completed",
+        )
+        .one_or_none()
+    )
+    if job is None or job.device_id is None or not isinstance(job.checkpoint, dict):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Browser preview not found")
+    expected_key = f"agent-browser/{company_id}/{job.device_id}/{job.id}.jpg"
+    if job.checkpoint.get("browser_screenshot_key") != expected_key:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Browser preview not found")
+    try:
+        image_bytes = get_storage().get_bytes(expected_key)
+    except StorageObjectNotFound as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Browser preview not found") from exc
+    except (StorageUnavailable, RuntimeError) as exc:
+        logger.warning("Browser preview storage unavailable: %s", type(exc).__name__)
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "The private browser preview is temporarily unavailable",
+        ) from exc
+    if (
+        len(image_bytes) > MAX_BROWSER_PREVIEW_BYTES
+        or hashlib.sha256(image_bytes).hexdigest()
+        != job.checkpoint.get("browser_screenshot_sha256")
+    ):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Browser preview not found")
+    return Response(
+        content=image_bytes,
+        media_type="image/jpeg",
+        headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"},
+    )
 
 
 @router.post(
@@ -826,7 +1053,9 @@ def queue_upload_document_job(
             "target_label": payload.target_label.strip(),
             "filename": filename,
             "expected_sha256": version.content_hash,
-            "content_type": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            "content_type": (
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+            ),
         },
         audit_details={
             "operator_approved": True,
@@ -1588,6 +1817,8 @@ async def connect_local_agent(websocket: WebSocket) -> None:
                 }
                 transfer_token = None
                 if job.kind in {
+                    "open_tender_source",
+                    "inspect_current_page",
                     "fill_approved_fields",
                     "upload_approved_document",
                     "submit_authorized_bid",
@@ -1675,6 +1906,7 @@ async def connect_local_agent(websocket: WebSocket) -> None:
                     key: value
                     for key, value in (job.checkpoint or {}).items()
                     if key.startswith("transfer_token_")
+                    or key.startswith("browser_screenshot_")
                 }
                 job.checkpoint = {**transfer_state, **checkpoint}
                 job.updated_at = utc_now()
@@ -1743,7 +1975,12 @@ async def connect_local_agent(websocket: WebSocket) -> None:
                             else str(job.payload.get("filename", ""))[:255]
                         ),
                         sha256=str(job.payload.get("expected_sha256", ""))[:64],
-                        mime_type=str(upload.get("mime_type", job.payload.get("content_type", "application/octet-stream")))[:120],
+                        mime_type=str(
+                            upload.get(
+                                "mime_type",
+                                job.payload.get("content_type", "application/octet-stream"),
+                            )
+                        )[:120],
                         size_bytes=expected_size,
                         upload_result=str(upload.get("status", "UNKNOWN"))[:40],
                         portal_readback_result={

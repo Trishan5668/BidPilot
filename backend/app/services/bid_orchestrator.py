@@ -17,6 +17,7 @@ from app.db.models import (
     TenderDocument,
 )
 from app.schemas.eligibility import EvaluationRule
+from app.services.document_provenance import validate_source_snapshot
 from app.services.eligibility import evaluate_rule, is_current_document
 
 
@@ -207,10 +208,26 @@ def build_bid_readiness(
         and mandatory_rule_results
         and all(result["outcome"] == "MET" for result in mandatory_rule_results)
     )
+    generated_provenance = {
+        document.id: validate_source_snapshot(
+            db,
+            company_id=company_id,
+            document=document,
+            today=today,
+        )
+        for document in generated_documents
+    }
     approved_documents = [
         document
         for document in generated_documents
         if document.status == "approved"
+        and generated_provenance[document.id]["current"]
+    ]
+    approved_documents_with_stale_sources = [
+        document
+        for document in generated_documents
+        if document.status == "approved"
+        and not generated_provenance[document.id]["current"]
     ]
     blocking_gaps = []
     if not tender_documents:
@@ -228,7 +245,13 @@ def build_bid_readiness(
             "A saved eligibility report and current verified evidence must both be review-ready."
         )
     if not approved_documents:
-        blocking_gaps.append("No independently approved bid document is available.")
+        blocking_gaps.append(
+            "No independently approved bid document with current source provenance is available."
+        )
+    if approved_documents_with_stale_sources:
+        blocking_gaps.append(
+            "One or more approved bid documents have missing or stale source provenance."
+        )
 
     return {
         "company_id": company_id,
@@ -296,6 +319,7 @@ def build_bid_readiness(
                 "document_kind": document.document_kind,
                 "status": document.status,
                 "current_version": document.current_version,
+                "source_provenance": generated_provenance[document.id],
             }
             for document in generated_documents
         ],

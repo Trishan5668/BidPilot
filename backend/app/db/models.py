@@ -113,9 +113,7 @@ class CompanyInvitation(Base):
     status: Mapped[str] = mapped_column(String(32), default="pending")
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     created_by: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"))
-    accepted_by: Mapped[str | None] = mapped_column(
-        ForeignKey("users.id", ondelete="SET NULL")
-    )
+    accepted_by: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
     accepted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
 
@@ -169,7 +167,9 @@ class DocumentVersion(Base):
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
-    company_id: Mapped[str] = mapped_column(ForeignKey("companies.id", ondelete="CASCADE"), index=True)
+    company_id: Mapped[str] = mapped_column(
+        ForeignKey("companies.id", ondelete="CASCADE"), index=True
+    )
     document_id: Mapped[str] = mapped_column(
         ForeignKey("company_documents.id", ondelete="CASCADE"), index=True
     )
@@ -192,12 +192,8 @@ class DocumentExtraction(Base):
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
     company_id: Mapped[str] = mapped_column(ForeignKey("companies.id", ondelete="CASCADE"))
-    document_id: Mapped[str] = mapped_column(
-        ForeignKey("company_documents.id", ondelete="CASCADE")
-    )
-    version_id: Mapped[str] = mapped_column(
-        ForeignKey("document_versions.id", ondelete="CASCADE")
-    )
+    document_id: Mapped[str] = mapped_column(ForeignKey("company_documents.id", ondelete="CASCADE"))
+    version_id: Mapped[str] = mapped_column(ForeignKey("document_versions.id", ondelete="CASCADE"))
     status: Mapped[str] = mapped_column(String(32))
     method: Mapped[str] = mapped_column(String(40))
     extracted_text: Mapped[str] = mapped_column(Text, default="")
@@ -210,7 +206,9 @@ class VerifiedFact(Base):
     __tablename__ = "verified_facts"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
-    company_id: Mapped[str] = mapped_column(ForeignKey("companies.id", ondelete="CASCADE"), index=True)
+    company_id: Mapped[str] = mapped_column(
+        ForeignKey("companies.id", ondelete="CASCADE"), index=True
+    )
     document_id: Mapped[str | None] = mapped_column(
         ForeignKey("company_documents.id", ondelete="SET NULL"), index=True
     )
@@ -243,9 +241,7 @@ class FactRevision(Base):
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
     company_id: Mapped[str] = mapped_column(ForeignKey("companies.id", ondelete="CASCADE"))
-    fact_id: Mapped[str] = mapped_column(
-        ForeignKey("verified_facts.id", ondelete="CASCADE")
-    )
+    fact_id: Mapped[str] = mapped_column(ForeignKey("verified_facts.id", ondelete="CASCADE"))
     previous_source_version_id: Mapped[str | None] = mapped_column(
         ForeignKey("document_versions.id", ondelete="SET NULL")
     )
@@ -284,7 +280,9 @@ class Product(Base):
     __tablename__ = "products"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
-    company_id: Mapped[str] = mapped_column(ForeignKey("companies.id", ondelete="CASCADE"), index=True)
+    company_id: Mapped[str] = mapped_column(
+        ForeignKey("companies.id", ondelete="CASCADE"), index=True
+    )
     name: Mapped[str] = mapped_column(String(200))
     sku: Mapped[str | None] = mapped_column(String(100))
     specifications: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
@@ -310,8 +308,12 @@ class ProductDocument(Base):
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
-    company_id: Mapped[str] = mapped_column(ForeignKey("companies.id", ondelete="CASCADE"), index=True)
-    product_id: Mapped[str] = mapped_column(ForeignKey("products.id", ondelete="CASCADE"), index=True)
+    company_id: Mapped[str] = mapped_column(
+        ForeignKey("companies.id", ondelete="CASCADE"), index=True
+    )
+    product_id: Mapped[str] = mapped_column(
+        ForeignKey("products.id", ondelete="CASCADE"), index=True
+    )
     document_id: Mapped[str] = mapped_column(
         ForeignKey("company_documents.id", ondelete="CASCADE"), index=True
     )
@@ -374,6 +376,107 @@ class TenderDocument(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
 
 
+class Conversation(Base):
+    __tablename__ = "conversations"
+    __table_args__ = (Index("ix_conversations_company_updated", "company_id", "updated_at"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    company_id: Mapped[str] = mapped_column(
+        ForeignKey("companies.id", ondelete="CASCADE"), index=True
+    )
+    created_by: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"))
+    title: Mapped[str] = mapped_column(String(160), default="New conversation")
+    archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, onupdate=utc_now
+    )
+
+
+class ConversationMessage(Base):
+    __tablename__ = "conversation_messages"
+    __table_args__ = (
+        Index("ix_conversation_messages_conversation_created", "conversation_id", "created_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    company_id: Mapped[str] = mapped_column(
+        ForeignKey("companies.id", ondelete="CASCADE"), index=True
+    )
+    conversation_id: Mapped[str] = mapped_column(
+        ForeignKey("conversations.id", ondelete="CASCADE"), index=True
+    )
+    role: Mapped[str] = mapped_column(String(20))
+    content: Mapped[str] = mapped_column(Text)
+    attachments: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
+    details: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+
+
+class AgentExecution(Base):
+    __tablename__ = "agent_executions"
+    __table_args__ = (
+        Index("ix_agent_executions_company_status", "company_id", "status"),
+        Index("ix_agent_executions_conversation_created", "conversation_id", "created_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    company_id: Mapped[str] = mapped_column(
+        ForeignKey("companies.id", ondelete="CASCADE"), index=True
+    )
+    conversation_id: Mapped[str] = mapped_column(
+        ForeignKey("conversations.id", ondelete="CASCADE"), index=True
+    )
+    created_by: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"))
+    user_message_id: Mapped[str] = mapped_column(
+        ForeignKey("conversation_messages.id", ondelete="CASCADE")
+    )
+    ai_usage_record_id: Mapped[str | None] = mapped_column(
+        ForeignKey("ai_usage_records.id", ondelete="SET NULL")
+    )
+    status: Mapped[str] = mapped_column(String(32), default="queued", index=True)
+    plan: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
+    checkpoint: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    pending_question: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+    pause_requested: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    cancel_requested: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    attempt_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    tool_call_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    input_tokens: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    output_tokens: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    error_code: Mapped[str | None] = mapped_column(String(80))
+    error_message: Mapped[str | None] = mapped_column(Text)
+    heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    paused_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, onupdate=utc_now
+    )
+
+
+class AgentExecutionEvent(Base):
+    __tablename__ = "agent_execution_events"
+    __table_args__ = (
+        UniqueConstraint("execution_id", "sequence", name="uq_agent_execution_events_sequence"),
+        Index("ix_agent_execution_events_execution_sequence", "execution_id", "sequence"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    company_id: Mapped[str] = mapped_column(
+        ForeignKey("companies.id", ondelete="CASCADE"), index=True
+    )
+    execution_id: Mapped[str] = mapped_column(
+        ForeignKey("agent_executions.id", ondelete="CASCADE"), index=True
+    )
+    sequence: Mapped[int] = mapped_column(Integer)
+    kind: Mapped[str] = mapped_column(String(80))
+    status: Mapped[str] = mapped_column(String(32), default="completed")
+    detail: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+
+
 class Corrigendum(Base):
     __tablename__ = "corrigenda"
     __table_args__ = (
@@ -427,7 +530,9 @@ class EligibilityCheck(Base):
     __table_args__ = (Index("ix_eligibility_checks_company_tender", "company_id", "tender_id"),)
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
-    company_id: Mapped[str] = mapped_column(ForeignKey("companies.id", ondelete="CASCADE"), index=True)
+    company_id: Mapped[str] = mapped_column(
+        ForeignKey("companies.id", ondelete="CASCADE"), index=True
+    )
     tender_id: Mapped[str] = mapped_column(ForeignKey("tenders.id", ondelete="CASCADE"), index=True)
     status: Mapped[str] = mapped_column(String(32))
     results: Mapped[dict[str, Any]] = mapped_column(JSON)
@@ -550,7 +655,9 @@ class GeneratedDocument(Base):
     __tablename__ = "generated_documents"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
-    company_id: Mapped[str] = mapped_column(ForeignKey("companies.id", ondelete="CASCADE"), index=True)
+    company_id: Mapped[str] = mapped_column(
+        ForeignKey("companies.id", ondelete="CASCADE"), index=True
+    )
     tender_id: Mapped[str | None] = mapped_column(ForeignKey("tenders.id", ondelete="SET NULL"))
     title: Mapped[str] = mapped_column(String(200))
     document_kind: Mapped[str] = mapped_column(String(80))
@@ -582,7 +689,9 @@ class GeneratedDocumentVersion(Base):
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
-    company_id: Mapped[str] = mapped_column(ForeignKey("companies.id", ondelete="CASCADE"), index=True)
+    company_id: Mapped[str] = mapped_column(
+        ForeignKey("companies.id", ondelete="CASCADE"), index=True
+    )
     generated_document_id: Mapped[str] = mapped_column(
         ForeignKey("generated_documents.id", ondelete="CASCADE"), index=True
     )
@@ -606,12 +715,8 @@ class BidExecution(Base):
     company_id: Mapped[str] = mapped_column(
         ForeignKey("companies.id", ondelete="CASCADE"), index=True
     )
-    tender_id: Mapped[str] = mapped_column(
-        ForeignKey("tenders.id", ondelete="CASCADE"), index=True
-    )
-    created_by: Mapped[str] = mapped_column(
-        ForeignKey("users.id", ondelete="RESTRICT")
-    )
+    tender_id: Mapped[str] = mapped_column(ForeignKey("tenders.id", ondelete="CASCADE"), index=True)
+    created_by: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"))
     stage: Mapped[str] = mapped_column(String(80), default="TENDER_SELECTED")
     previous_stage: Mapped[str | None] = mapped_column(String(80))
     current_operation: Mapped[str | None] = mapped_column(String(160))
@@ -639,9 +744,13 @@ class AutomationJob(Base):
     __tablename__ = "automation_jobs"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
-    company_id: Mapped[str | None] = mapped_column(ForeignKey("companies.id", ondelete="CASCADE"), index=True)
+    company_id: Mapped[str | None] = mapped_column(
+        ForeignKey("companies.id", ondelete="CASCADE"), index=True
+    )
     created_by: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"))
-    device_id: Mapped[str | None] = mapped_column(ForeignKey("agent_devices.id", ondelete="SET NULL"), index=True)
+    device_id: Mapped[str | None] = mapped_column(
+        ForeignKey("agent_devices.id", ondelete="SET NULL"), index=True
+    )
     kind: Mapped[str] = mapped_column(String(80))
     status: Mapped[str] = mapped_column(String(32), index=True)
     checkpoint: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
@@ -658,7 +767,9 @@ class Approval(Base):
     __tablename__ = "approvals"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
-    company_id: Mapped[str] = mapped_column(ForeignKey("companies.id", ondelete="CASCADE"), index=True)
+    company_id: Mapped[str] = mapped_column(
+        ForeignKey("companies.id", ondelete="CASCADE"), index=True
+    )
     requested_by: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"))
     status: Mapped[str] = mapped_column(String(32), index=True)
     payload: Mapped[dict[str, Any]] = mapped_column(JSON)
@@ -672,7 +783,9 @@ class Participation(Base):
     __tablename__ = "participations"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
-    company_id: Mapped[str] = mapped_column(ForeignKey("companies.id", ondelete="CASCADE"), index=True)
+    company_id: Mapped[str] = mapped_column(
+        ForeignKey("companies.id", ondelete="CASCADE"), index=True
+    )
     tender_id: Mapped[str] = mapped_column(ForeignKey("tenders.id", ondelete="CASCADE"), index=True)
     status: Mapped[str] = mapped_column(String(40))
     evidence_key: Mapped[str | None] = mapped_column(String(512))
@@ -699,7 +812,9 @@ class ParticipationEvent(Base):
     __tablename__ = "participation_events"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
-    company_id: Mapped[str] = mapped_column(ForeignKey("companies.id", ondelete="CASCADE"), index=True)
+    company_id: Mapped[str] = mapped_column(
+        ForeignKey("companies.id", ondelete="CASCADE"), index=True
+    )
     participation_id: Mapped[str] = mapped_column(
         ForeignKey("participations.id", ondelete="CASCADE"), index=True
     )
@@ -713,8 +828,12 @@ class AuditLog(Base):
     __tablename__ = "audit_logs"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
-    user_id: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), index=True)
-    company_id: Mapped[str | None] = mapped_column(ForeignKey("companies.id", ondelete="SET NULL"), index=True)
+    user_id: Mapped[str | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), index=True
+    )
+    company_id: Mapped[str | None] = mapped_column(
+        ForeignKey("companies.id", ondelete="SET NULL"), index=True
+    )
     action: Mapped[str] = mapped_column(String(120), index=True)
     resource_type: Mapped[str] = mapped_column(String(80))
     resource_id: Mapped[str | None] = mapped_column(String(36))
@@ -738,7 +857,9 @@ class AgentSession(Base):
     __tablename__ = "agent_sessions"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
-    device_id: Mapped[str] = mapped_column(ForeignKey("agent_devices.id", ondelete="CASCADE"), index=True)
+    device_id: Mapped[str] = mapped_column(
+        ForeignKey("agent_devices.id", ondelete="CASCADE"), index=True
+    )
     connected_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
     disconnected_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
@@ -758,7 +879,9 @@ class AIModelProfile(Base):
     __tablename__ = "ai_model_profiles"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
-    provider_id: Mapped[str] = mapped_column(ForeignKey("ai_providers.id", ondelete="CASCADE"), index=True)
+    provider_id: Mapped[str] = mapped_column(
+        ForeignKey("ai_providers.id", ondelete="CASCADE"), index=True
+    )
     model_id: Mapped[str] = mapped_column(String(160))
     task_type: Mapped[str] = mapped_column(String(80), index=True)
     input_price_per_million: Mapped[int | None] = mapped_column(Integer)
@@ -771,8 +894,12 @@ class AIUsageRecord(Base):
     __tablename__ = "ai_usage_records"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
-    company_id: Mapped[str | None] = mapped_column(ForeignKey("companies.id", ondelete="SET NULL"), index=True)
-    provider_id: Mapped[str | None] = mapped_column(ForeignKey("ai_providers.id", ondelete="SET NULL"))
+    company_id: Mapped[str | None] = mapped_column(
+        ForeignKey("companies.id", ondelete="SET NULL"), index=True
+    )
+    provider_id: Mapped[str | None] = mapped_column(
+        ForeignKey("ai_providers.id", ondelete="SET NULL")
+    )
     model_id: Mapped[str] = mapped_column(String(160))
     task_type: Mapped[str] = mapped_column(String(80))
     input_tokens: Mapped[int] = mapped_column(Integer)
