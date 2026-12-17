@@ -427,6 +427,31 @@ export type AgentDeviceRegistered = AgentDevice & {
   access_token: string;
 };
 
+export type BidExecution = {
+  id: string;
+  company_id: string;
+  tender_id: string;
+  stage: string;
+  previous_stage: string | null;
+  current_operation: string | null;
+  status: string;
+  package_sha256: string | null;
+  package_version: string | null;
+  technical_bid_hash: string | null;
+  commercial_bid_hash: string | null;
+  attachment_manifest_hash: string | null;
+  portal_snapshot_sha256: string | null;
+  checkpoints: Record<string, unknown>[];
+  error_code: string | null;
+  error_message: string | null;
+  retry_count: number;
+  paused_at: string | null;
+  cancelled_at: string | null;
+  completed_at: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
 export type AgentJob = {
   id: string;
   company_id: string;

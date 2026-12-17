@@ -15,6 +15,7 @@ from app.api.routes import (
     companies,
     documents,
     eligibility,
+    executions,
     invitations,
     participation,
     pdf_tools,
@@ -163,6 +164,7 @@ app.include_router(vault.router, prefix="/api/v1")
 app.include_router(tenders.router, prefix="/api/v1")
 app.include_router(products.router, prefix="/api/v1")
 app.include_router(eligibility.router, prefix="/api/v1")
+app.include_router(executions.router, prefix="/api/v1")
 app.include_router(documents.router, prefix="/api/v1")
 app.include_router(pdf_tools.router, prefix="/api/v1")
 app.include_router(agent.router, prefix="/api/v1")

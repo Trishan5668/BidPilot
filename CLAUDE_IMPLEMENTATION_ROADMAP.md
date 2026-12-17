@@ -1,6 +1,6 @@
 # BidPilot implementation status and roadmap
 
-Updated: 2026-12-16. Status distinguishes implementation from verification; the roadmap does not imply live portal capability.
+Updated: 2026-12-17. Status distinguishes implementation from verification; the roadmap does not imply live portal capability.
 
 | Capability | Current status | Evidence and remaining boundary |
 |---|---|---|
@@ -13,11 +13,13 @@ Updated: 2026-12-16. Status distinguishes implementation from verification; the 
 | Standalone PDF merger | IMPLEMENTED — API/UNIT VERIFIED | Company-authorized inspect/preview/merge API and independent UI; supports ordering, page ranges, rotation, duplicate/input validation, audit, and direct download. Gemini orchestration does not call the service yet. |
 | Bid readiness and ZIP | IMPLEMENTED — OFFLINE INTEGRATION VERIFIED | Aggregates source traceability, extraction state, configured current company evidence, fresh deterministic eligibility outcomes, and approved documents. Deterministic ZIP bytes have a source/version manifest and hash; package and sources are revalidated at authorization/preflight. Tender-specific mandatory annexures may still be unrepresented. |
 | Local browser agent | PREPARATION + AUTHORIZED-SUBMIT SLICE — MOCK/API VERIFIED | Typed allowlist, persistent local browser, visible text and non-secret values, review-only declaration fields, exact-label verified-fact filling, approved tender DOCX upload, consolidated company/tender/hash-bound final authorization, and single-use final-action preflight. Mock acknowledgement classification is tested. Security challenges and DSC/PIN/token remain user-operated; no live GeM verification, portal adapters, or robust multi-step recovery. |
+| Persistent bid execution | IMPLEMENTED — API/UNIT VERIFIED | Database state machine, valid transitions, persisted checkpoints, pause/resume/cancel/retry, tenant isolation, audit events, and workspace controls. Full browser recovery and stage orchestration remain separate. |
+| GeM adapters and upload validation | IMPLEMENTED — MOCK VERIFIED | Modular tender/section/draft adapters and multi-format signature, MIME, size, ZIP integrity, and traversal validation. Live slot acceptance remains unverified. |
 | Guided participation | IMPLEMENTED | Human checklist, independent reviewer, audit history, and manual submission attestation remain available alongside the separate authorized local-agent submit path. |
 
 ## Verification record
 
-- Backend automated suite after PDF-merger changes: 74 passed.
+- Backend automated suite: 80 passed, with 3 FastAPI/Starlette deprecation warnings.
 - `compileall`, targeted Ruff checks, fresh SQLite migration upgrade, and `alembic check`: passed.
 - Frontend typecheck and static production build: passed.
 - Mocked offline integration used `GeM-Bidding-10187380.pdf`, `ANNEXTURE 1 TO 12.docx`, clearly labeled mock company evidence, and exact ZIP member checks. It did not call an AI provider or GeM.

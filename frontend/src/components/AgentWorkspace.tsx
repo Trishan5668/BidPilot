@@ -5,6 +5,7 @@ import {
   AgentDevice,
   AgentDeviceRegistered,
   AgentJob,
+  BidExecution,
   apiRequest,
   apiDownloadRequestWithHeaders,
   Company,
@@ -84,6 +85,7 @@ export default function AgentWorkspace({ companies }: { companies: Company[] }) 
   const [selectedTenderId, setSelectedTenderId] = useState("");
   const [devices, setDevices] = useState<AgentDevice[]>([]);
   const [jobs, setJobs] = useState<AgentJob[]>([]);
+  const [executions, setExecutions] = useState<BidExecution[]>([]);
   const [facts, setFacts] = useState<VaultFact[]>([]);
   const [companyDocuments, setCompanyDocuments] = useState<CompanyDocument[]>([]);
   const [generatedDocuments, setGeneratedDocuments] = useState<GeneratedDocument[]>([]);
@@ -117,7 +119,7 @@ export default function AgentWorkspace({ companies }: { companies: Company[] }) 
     setLoading(true);
     setError("");
     try {
-      const [nextDevices, nextTenders, nextJobs, nextFacts, nextDocuments, nextCompanyDocuments] = await Promise.all([
+      const [nextDevices, nextTenders, nextJobs, nextFacts, nextDocuments, nextCompanyDocuments, nextExecutions] = await Promise.all([
         apiRequest<AgentDevice[]>("/agent/devices"),
         companyId
           ? apiRequest<Tender[]>(`/companies/${companyId}/tenders`)
@@ -134,6 +136,11 @@ export default function AgentWorkspace({ companies }: { companies: Company[] }) 
         companyId
           ? apiRequest<CompanyDocument[]>(`/companies/${companyId}/documents`)
           : Promise.resolve([]),
+        companyId && selectedTenderId
+          ? apiRequest<BidExecution[]>(
+              `/companies/${companyId}/tenders/${selectedTenderId}/executions`,
+            )
+          : Promise.resolve([]),
       ]);
       setDevices(nextDevices);
       setTenders(nextTenders);
@@ -141,6 +148,7 @@ export default function AgentWorkspace({ companies }: { companies: Company[] }) 
       setFacts(nextFacts);
       setGeneratedDocuments(nextDocuments);
       setCompanyDocuments(nextCompanyDocuments);
+      setExecutions(nextExecutions);
       setSelectedTenderId((current) =>
         nextTenders.some((tender) => tender.id === current)
           ? current
@@ -151,7 +159,7 @@ export default function AgentWorkspace({ companies }: { companies: Company[] }) 
     } finally {
       setLoading(false);
     }
-  }, [companyId]);
+  }, [companyId, selectedTenderId]);
 
   useEffect(() => {
     setTenders([]);
@@ -206,6 +214,35 @@ export default function AgentWorkspace({ companies }: { companies: Company[] }) 
           body: JSON.stringify({ tender_id: tender.id }),
         },
       );
+      await loadWorkspace();
+    } catch (cause) {
+      setError(messageFrom(cause));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function runExecutionAction(
+    action: "start" | "pause" | "resume" | "cancel" | "retry",
+  ) {
+    if (!companyId || !selectedTenderId) return;
+    setBusy(true);
+    setError("");
+    try {
+      const base = `/companies/${companyId}/tenders/${selectedTenderId}/executions`;
+      if (action === "start") {
+        await apiRequest<BidExecution>(base, { method: "POST" });
+      } else {
+        const execution = executions[0];
+        if (!execution) return;
+        await apiRequest<BidExecution>(
+          `${base}/${execution.id}/${action}`,
+          {
+            method: "POST",
+            body: JSON.stringify({ reason: `${action} requested from BidPilot workspace` }),
+          },
+        );
+      }
       await loadWorkspace();
     } catch (cause) {
       setError(messageFrom(cause));
@@ -613,6 +650,41 @@ export default function AgentWorkspace({ companies }: { companies: Company[] }) 
             <button className="text-[10px] font-semibold text-forest hover:underline" onClick={() => void queueInspectPage()} disabled={busy || !selectedTenderId}>Inspect current page</button>
             <button className="text-[10px] font-semibold text-forest hover:underline" onClick={() => void loadWorkspace()} disabled={loading}>Refresh task status</button>
           </div>
+          {selectedTenderId && (
+            <div className="mt-4 rounded-lg border border-[#edf1ee] p-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <p className="text-[10px] font-semibold text-ink">Persistent bid execution</p>
+                  <p className="mt-1 text-[10px] text-[#87938c]">
+                    {executions[0]
+                      ? `${executions[0].stage} · ${executions[0].status}`
+                      : "No execution started"}
+                  </p>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <button className="rounded-lg border border-[#dfe8e1] px-3 py-2 text-[10px] font-semibold text-forest disabled:opacity-50" onClick={() => void runExecutionAction("start")} disabled={busy}>
+                    Start
+                  </button>
+                  {executions[0]?.status === "active" && (
+                    <>
+                      <button className="rounded-lg border border-[#dfe8e1] px-3 py-2 text-[10px] font-semibold text-forest disabled:opacity-50" onClick={() => void runExecutionAction("pause")} disabled={busy}>Pause</button>
+                      <button className="rounded-lg border border-[#dfe8e1] px-3 py-2 text-[10px] font-semibold text-forest disabled:opacity-50" onClick={() => void runExecutionAction("retry")} disabled={busy}>Retry</button>
+                    </>
+                  )}
+                  {executions[0]?.status === "paused" && (
+                    <button className="rounded-lg border border-[#dfe8e1] px-3 py-2 text-[10px] font-semibold text-forest disabled:opacity-50" onClick={() => void runExecutionAction("resume")} disabled={busy}>Resume</button>
+                  )}
+                  {executions[0] && !["cancelled", "completed"].includes(executions[0].status) && (
+                    <button className="rounded-lg border border-[#dfe8e1] px-3 py-2 text-[10px] font-semibold text-forest disabled:opacity-50" onClick={() => void runExecutionAction("cancel")} disabled={busy}>Cancel</button>
+                  )}
+                </div>
+              </div>
+              {executions[0]?.error_message && (
+                <p className="mt-2 text-[10px] text-[#9b5a3d]">{executions[0].error_code}: {executions[0].error_message}</p>
+              )}
+              <p className="mt-2 text-[9px] text-[#87938c]">Retry count: {executions[0]?.retry_count ?? 0}</p>
+            </div>
+          )}
           {!!fillableFields.length && (
             <div className="mt-4 rounded-lg border border-[#edf1ee] p-3">
               <p className="text-[10px] font-semibold text-ink">Map a field from verified company evidence</p>

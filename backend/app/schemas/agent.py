@@ -105,6 +105,54 @@ class SubmissionPreflightRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+class BidExecutionTransitionRequest(BaseModel):
+    to_stage: str = Field(min_length=1, max_length=80)
+    current_operation: str | None = Field(default=None, max_length=160)
+    package_sha256: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
+    package_version: str | None = Field(default=None, max_length=80)
+    technical_bid_hash: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
+    commercial_bid_hash: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
+    attachment_manifest_hash: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
+    portal_snapshot_sha256: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
+    error_code: str | None = Field(default=None, max_length=80)
+    error_message: str | None = Field(default=None, max_length=2_000)
+
+    model_config = ConfigDict(extra="forbid")
+
+
+class BidExecutionOperationRequest(BaseModel):
+    reason: str | None = Field(default=None, max_length=2_000)
+    model_config = ConfigDict(extra="forbid")
+
+
+class BidExecutionRead(BaseModel):
+    id: str
+    company_id: str
+    tender_id: str
+    created_by: str
+    stage: str
+    previous_stage: str | None
+    current_operation: str | None
+    status: str
+    package_sha256: str | None
+    package_version: str | None
+    technical_bid_hash: str | None
+    commercial_bid_hash: str | None
+    attachment_manifest_hash: str | None
+    portal_snapshot_sha256: str | None
+    checkpoints: list[dict[str, Any]]
+    error_code: str | None
+    error_message: str | None
+    retry_count: int
+    paused_at: datetime | None
+    cancelled_at: datetime | None
+    completed_at: datetime | None
+    created_at: datetime
+    updated_at: datetime
+
+    model_config = ConfigDict(from_attributes=True)
+
+
 class AutomationJobRead(BaseModel):
     id: str
     company_id: str

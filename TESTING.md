@@ -41,7 +41,7 @@ There is no standalone frontend component-test runner. TypeScript validation and
 
 ## Verification record
 
-- Full backend suite: `python -m pytest -ra` — **75 passed**, with 3 deprecation warnings (258.37 seconds).
+- Full backend suite: `python -m pytest -ra` — **80 passed**, with 3 deprecation warnings (105.85 seconds).
 - Final local-agent verification: `python -m pytest tests\test_local_agent.py -q` — **7 passed**, including mismatched bid-version/package-hash rejection.
 - `python -m compileall -q app migrations tests` passed. Ruff passed for the changed backend modules and tests with `E501` ignored.
 - Frontend `npm run typecheck` and `npm run build` both passed. No standalone frontend component-test runner is configured.

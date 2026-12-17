@@ -474,6 +474,46 @@ class GeneratedDocumentVersion(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
 
 
+class BidExecution(Base):
+    __tablename__ = "bid_executions"
+    __table_args__ = (
+        Index("ix_bid_executions_company_tender", "company_id", "tender_id"),
+        Index("ix_bid_executions_stage", "stage"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    company_id: Mapped[str] = mapped_column(
+        ForeignKey("companies.id", ondelete="CASCADE"), index=True
+    )
+    tender_id: Mapped[str] = mapped_column(
+        ForeignKey("tenders.id", ondelete="CASCADE"), index=True
+    )
+    created_by: Mapped[str] = mapped_column(
+        ForeignKey("users.id", ondelete="RESTRICT")
+    )
+    stage: Mapped[str] = mapped_column(String(80), default="TENDER_SELECTED")
+    previous_stage: Mapped[str | None] = mapped_column(String(80))
+    current_operation: Mapped[str | None] = mapped_column(String(160))
+    status: Mapped[str] = mapped_column(String(32), default="active")
+    package_sha256: Mapped[str | None] = mapped_column(String(64))
+    package_version: Mapped[str | None] = mapped_column(String(80))
+    technical_bid_hash: Mapped[str | None] = mapped_column(String(64))
+    commercial_bid_hash: Mapped[str | None] = mapped_column(String(64))
+    attachment_manifest_hash: Mapped[str | None] = mapped_column(String(64))
+    portal_snapshot_sha256: Mapped[str | None] = mapped_column(String(64))
+    checkpoints: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
+    error_code: Mapped[str | None] = mapped_column(String(80))
+    error_message: Mapped[str | None] = mapped_column(Text)
+    retry_count: Mapped[int] = mapped_column(Integer, default=0)
+    paused_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    cancelled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, onupdate=utc_now
+    )
+
+
 class AutomationJob(Base):
     __tablename__ = "automation_jobs"
 
